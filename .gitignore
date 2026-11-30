@@ -24,3 +24,4 @@ tools/document-viewer/test-output/
 # Python bytecode caches (e.g. tools/performance-lab/__pycache__/).
 __pycache__/
 *.py[cod]
+pc/native-cpp/build/

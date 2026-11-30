@@ -303,6 +303,10 @@ internal fun HomeScreen(
     var results by remember { mutableStateOf<List<NoteMeta>?>(null) }
     var pageHits by remember { mutableStateOf<Map<String, List<PageHit>>>(emptyMap()) }
     var showTrash by remember { mutableStateOf(false) }
+    var deviceSyncTab by remember { mutableStateOf<Int?>(null) }
+    val homeScreenConfig = LocalConfiguration.current
+    val isPhone = isPhoneLayout(homeScreenConfig.screenWidthDp, homeScreenConfig.screenHeightDp)
+    LaunchedEffect(Unit) { DeviceSyncHub.init(context) }
     var sortMenu by remember { mutableStateOf(false) }
     var tagFilter by remember { mutableStateOf<String?>(null) }
     var showHelp by remember { mutableStateOf(false) }
@@ -1094,6 +1098,16 @@ internal fun HomeScreen(
                                             onClick = { homeMore = false; AgentPanelState.open = true },
                                         )
                                         GlassMenuItem(
+                                            text = { Text("Device sync") },
+                                            leadingIcon = { Icon(Reicons.Category, contentDescription = null) },
+                                            onClick = { homeMore = false; deviceSyncTab = 0 },
+                                        )
+                                        GlassMenuItem(
+                                            text = { Text("Shared Todo") },
+                                            leadingIcon = { Icon(Reicons.CheckBox, contentDescription = null) },
+                                            onClick = { homeMore = false; deviceSyncTab = 1 },
+                                        )
+                                        GlassMenuItem(
                                             text = { Text("Note graph") },
                                             leadingIcon = { Icon(Reicons.Category, contentDescription = null) },
                                             onClick = { homeMore = false; libraryHubTab = LibraryHubTab.GRAPH },
@@ -1727,13 +1741,33 @@ internal fun HomeScreen(
         }
     }
     // What the library shows: everything in its sections, or one kind alone.
-    if (!selectionMode) LibraryFilterBar(
-        selected = libraryFilter,
-        onSelect = { libraryFilter = it; homeStore.libraryFilter = it },
-        modifier = Modifier.align(Alignment.BottomCenter)
-            .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(bottom = Ui.Space.l),
-    )
+    // On phones, replace the wide filter bar with a one-thumb action dock.
+    if (!selectionMode) {
+        if (isPhone) {
+            PhoneHomeBottomBar(
+                syncOnline = DeviceSyncHub.mode != TransportMode.OFFLINE,
+                onNewNote = { naming = true },
+                onSharedTodo = { deviceSyncTab = 1 },
+                onDeviceSync = { deviceSyncTab = 0 },
+                onSearch = { libraryHubTab = LibraryHubTab.SEARCH },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        } else {
+            LibraryFilterBar(
+                selected = libraryFilter,
+                onSelect = { libraryFilter = it; homeStore.libraryFilter = it },
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(bottom = Ui.Space.l),
+            )
+        }
+    }
+    deviceSyncTab?.let { tab ->
+        DeviceSyncSheet(
+            initialTab = tab,
+            onDismiss = { deviceSyncTab = null },
+        )
+    }
     ClockOverlay()
     when (onboarding) {
         OnboardingStep.WELCOME -> WelcomeOverlay(

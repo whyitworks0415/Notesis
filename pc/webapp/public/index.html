@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Notesis PC Web App — Shared Notes, Shared Todo & Device Sync</title>
+  <style>
+    :root { --bg:#0f172a; --panel:#1e293b; --card:#0b1220; --line:#334155; --text:#f8fafc; --muted:#94a3b8; --accent:#3b82f6; --ok:#22c55e; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--text); display:flex; flex-direction:column; height:100vh; }
+    header { display:flex; gap:10px; align-items:center; padding:12px 18px; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+    header h1 { margin:0; font-size:16px; font-weight:700; margin-right:auto; }
+    input, textarea, button { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:8px; padding:7px 10px; }
+    button { cursor:pointer; background:var(--accent); border-color:transparent; font-weight:600; }
+    button.ghost { background:transparent; border-color:var(--line); color:var(--text); }
+    .tabs { display:flex; gap:8px; padding:10px 18px; border-bottom:1px solid var(--line); background:#111c33; }
+    .tab { padding:7px 14px; border-radius:999px; background:transparent; border:1px solid var(--line); color:var(--muted); }
+    .tab.active { background:var(--accent); color:#fff; border-color:transparent; }
+    main { flex:1; overflow:auto; padding:18px; display:grid; gap:16px; }
+    .grid2 { display:grid; grid-template-columns:280px 1fr; gap:16px; height:100%; }
+    .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:10px; }
+    .item { padding:10px; border-radius:8px; background:var(--card); border:1px solid var(--line); display:flex; align-items:center; gap:10px; cursor:pointer; }
+    .item.done span { text-decoration:line-through; color:var(--muted); }
+    .badge { font-size:12px; padding:3px 9px; border-radius:999px; background:#1e3a5f; color:#93c5fd; }
+    .badge.ok { background:#14532d; color:#86efac; }
+    code { font-family:ui-monospace,Consolas,monospace; font-size:12px; background:var(--card); padding:2px 6px; border-radius:4px; }
+    @media (max-width: 720px) { .grid2 { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Notesis PC Web App</h1>
+    <span id="statusBadge" class="badge">Local Ready</span>
+    <input id="hubUrl" value="http://127.0.0.1:47895" placeholder="C++ Hub URL" style="width:200px" />
+    <button onclick="syncWithCppHub()">Sync C++ / LAN Hub</button>
+    <button class="ghost" onclick="copyInvite()">Copy Pairing Link</button>
+  </header>
+  <div class="tabs">
+    <button class="tab active" onclick="showTab('notes', this)">Shared Notes</button>
+    <button class="tab" onclick="showTab('todos', this)">Shared Todo</button>
+    <button class="tab" onclick="showTab('devices', this)">Device Linking</button>
+    <button class="tab" onclick="showTab('terminal', this)">PC Terminal Bridge</button>
+  </div>
+  <main>
+    <section id="tab-notes" class="grid2">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong>Shared Notes</strong>
+          <button onclick="newNote()">+ New</button>
+        </div>
+        <div id="notesList" style="display:flex;flex-direction:column;gap:8px"></div>
+      </div>
+      <div class="card">
+        <input id="noteTitle" placeholder="Shared note title..." />
+        <textarea id="noteBody" rows="14" placeholder="Write shared notes synchronized with Tablet, Phone, and PC C++ app..."></textarea>
+        <div style="display:flex;gap:8px">
+          <button onclick="saveNote()">Save & Sync</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-todos" class="card" style="display:none;max-width:760px">
+      <strong>Shared Todo (Tablet · Phone · PC)</strong>
+      <div style="display:flex;gap:8px">
+        <input id="todoInput" placeholder="Add a shared task..." style="flex:1" onkeydown="if(event.key==='Enter') addTodo()" />
+        <button onclick="addTodo()">+ Add</button>
+      </div>
+      <div id="todoList" style="display:flex;flex-direction:column;gap:8px"></div>
+    </section>
+
+    <section id="tab-devices" class="card" style="display:none;max-width:760px">
+      <strong>Link Tablet, Phone & PC</strong>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input id="roomId" value="notesis-home" placeholder="Room ID" />
+        <input id="passphrase" value="sync-pass" placeholder="Passphrase" />
+      </div>
+      <div style="display:flex;gap:8px">
+        <input id="inviteCode" placeholder="Paste notesis-link://... pairing code from Tablet or Phone" style="flex:1" />
+        <button onclick="applyInvite()">Apply Pairing Code</button>
+      </div>
+      <p style="color:var(--muted);font-size:13px">
+        All devices sharing the same Room ID + Passphrase sync Shared Notes and Shared Todos using HLC CRDT over LAN or AES-256-GCM encrypted relay.
+      </p>
+    </section>
+
+    <section id="tab-terminal" class="card" style="display:none;max-width:760px">
+      <strong>PC Terminal Bridge (Preview)</strong>
+      <p style="color:var(--muted);font-size:13px">
+        When linked with the Notesis C++ PC app (<code>http://127.0.0.1:47895/api/terminal</code>) or the tablet's MCP/NoteCommands server, future PC terminal workflows will control notes and todos directly from your shell.
+      </p>
+      <div style="display:flex;gap:8px">
+        <input id="termCmd" value="status" style="flex:1" />
+        <button onclick="runBridgeCmd()">Test Bridge</button>
+      </div>
+      <pre id="termOut" style="background:var(--card);padding:12px;border-radius:8px;min-height:80px;margin:0;overflow:auto"></pre>
+    </section>
+  </main>
+  <script>
+    let state = { todos: [], notes: [] };
+    let selectedNoteId = '';
+
+    function showTab(name, btn) {
+      for (const id of ['notes', 'todos', 'devices', 'terminal']) {
+        document.getElementById('tab-' + id).style.display = id === name ? (id === 'notes' ? 'grid' : 'flex') : 'none';
+      }
+      document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+    }
+
+    async function refresh() {
+      const res = await fetch('/api/state');
+      state = await res.json();
+      render();
+    }
+
+    function render() {
+      const nl = document.getElementById('notesList');
+      nl.innerHTML = '';
+      for (const n of (state.notes || []).filter(x => !x.deleted)) {
+        const div = document.createElement('div');
+        div.className = 'item';
+        div.innerHTML = `<strong>${escapeHtml(n.title)}</strong>`;
+        div.onclick = () => {
+          selectedNoteId = n.id;
+          document.getElementById('noteTitle').value = n.title;
+          document.getElementById('noteBody').value = n.body || '';
+        };
+        nl.appendChild(div);
+      }
+      const tl = document.getElementById('todoList');
+      tl.innerHTML = '';
+      for (const t of (state.todos || []).filter(x => !x.deleted)) {
+        const div = document.createElement('div');
+        div.className = 'item' + (t.done ? ' done' : '');
+        div.innerHTML = `<input type="checkbox" ${t.done ? 'checked' : ''} /><span style="flex:1">${escapeHtml(t.text)}</span><button class="ghost" style="padding:4px 8px">Delete</button>`;
+        div.querySelector('input').onchange = () => toggleTodo(t.id);
+        div.querySelector('button').onclick = (e) => { e.stopPropagation(); deleteTodo(t.id); };
+        tl.appendChild(div);
+      }
+    }
+
+    function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+    function newNote() { selectedNoteId = ''; document.getElementById('noteTitle').value = ''; document.getElementById('noteBody').value = ''; }
+
+    async function saveNote() {
+      const title = document.getElementById('noteTitle').value.trim();
+      const body = document.getElementById('noteBody').value;
+      if (!title) return;
+      await fetch('/api/note/save', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id: selectedNoteId, title, body }) });
+      await refresh();
+    }
+
+    async function addTodo() {
+      const input = document.getElementById('todoInput');
+      if (!input.value.trim()) return;
+      await fetch('/api/todo/add', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ text: input.value.trim() }) });
+      input.value = '';
+      await refresh();
+    }
+
+    async function toggleTodo(id) {
+      await fetch('/api/todo/toggle', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id }) });
+      await refresh();
+    }
+
+    async function deleteTodo(id) {
+      await fetch('/api/todo/delete', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id }) });
+      await refresh();
+    }
+
+    async function syncWithCppHub() {
+      const base = document.getElementById('hubUrl').value.trim().replace(/\/$/, '');
+      const badge = document.getElementById('statusBadge');
+      try {
+        const res = await fetch(base + '/api/sync', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(state) });
+        const remote = await res.json();
+        await fetch('/api/sync', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(remote) });
+        badge.textContent = 'Synced with Hub';
+        badge.className = 'badge ok';
+        await refresh();
+      } catch {
+        badge.textContent = 'Hub Unreachable';
+        badge.className = 'badge';
+      }
+    }
+
+    function copyInvite() {
+      const payload = { v: 1, room: document.getElementById('roomId').value, pass: document.getElementById('passphrase').value, hostName: 'PC Web App', hostKind: 'pc_web', lanUrl: document.getElementById('hubUrl').value, relayUrl: '' };
+      const code = 'notesis-link://' + btoa(unescape(encodeURIComponent(JSON.stringify(payload)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+      navigator.clipboard?.writeText(code);
+      document.getElementById('inviteCode').value = code;
+    }
+
+    function applyInvite() {
+      const raw = document.getElementById('inviteCode').value.trim();
+      if (!raw.startsWith('notesis-link://')) return;
+      const b64 = raw.slice('notesis-link://'.length).replace(/-/g,'+').replace(/_/g,'/');
+      const parsed = JSON.parse(decodeURIComponent(escape(atob(b64))));
+      if (parsed.room) document.getElementById('roomId').value = parsed.room;
+      if (parsed.pass) document.getElementById('passphrase').value = parsed.pass;
+      if (parsed.lanUrl) document.getElementById('hubUrl').value = parsed.lanUrl;
+    }
+
+    async function runBridgeCmd() {
+      const base = document.getElementById('hubUrl').value.trim().replace(/\/$/, '');
+      const cmd = document.getElementById('termCmd').value;
+      try {
+        const res = await fetch(base + '/api/terminal', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ command: cmd }) });
+        document.getElementById('termOut').textContent = await res.text();
+      } catch (e) {
+        document.getElementById('termOut').textContent = 'C++ PC Hub not running at ' + base;
+      }
+    }
+
+    refresh();
+  </script>
+</body>
+</html>

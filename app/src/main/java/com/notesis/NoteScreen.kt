@@ -548,6 +548,10 @@ internal fun NoteScreen(
     var splitPickingFor by remember { mutableStateOf<Int?>(null) }
     var choosingSplit by remember { mutableStateOf(false) }
     var showStudio by remember { mutableStateOf(false) }
+    var showDeviceSync by remember { mutableStateOf(false) }
+    val screenConfig = LocalConfiguration.current
+    val isPhone = isPhoneLayout(screenConfig.screenWidthDp, screenConfig.screenHeightDp)
+    LaunchedEffect(Unit) { DeviceSyncHub.init(context) }
     val workspaceSession = remember(note.id) { NoteWorkspaceSession(note.id, store.noteDir(note.id)) }
     val workspaceRenderer = remember(note.id) { WorkspaceCanvasOverlayRenderer() }
     DisposableEffect(workspaceSession) {
@@ -2244,7 +2248,7 @@ internal fun NoteScreen(
         val barEdgeGap = with(density) {
             maxOf(ChromeInsets.getTop(this), ChromeInsets.getBottom(this)).toDp()
         }
-        if (!barDocked && !collapsed) {
+        if (!isPhone && !barDocked && !collapsed) {
             toolbar(
                 Modifier
                     .align(Alignment.TopStart)
@@ -2280,7 +2284,7 @@ internal fun NoteScreen(
             )
         }
 
-        if (collapsed) {
+        if (!isPhone && collapsed) {
             Box(
                 Modifier
                     .align(Alignment.TopStart)
@@ -2299,6 +2303,65 @@ internal fun NoteScreen(
                     },
                 )
             }
+        }
+
+        if (isPhone && !chromeHide.hidden) {
+            PhoneNoteTopBar(
+                title = note.title.ifBlank { "Untitled" },
+                pageLabel = "${currentPage + 1}/$pageCount",
+                canUndo = canUndoNow,
+                canRedo = canRedoNow,
+                syncOnline = DeviceSyncHub.mode != TransportMode.OFFLINE,
+                onBack = onBack,
+                onUndo = {
+                    val pane = paneViews[activePane]?.takeIf { activePane != 0 }
+                    if (pane != null) pane.onUndo?.invoke() else { canvas?.undo(); edits++ }
+                },
+                onRedo = {
+                    val pane = paneViews[activePane]?.takeIf { activePane != 0 }
+                    if (pane != null) pane.onRedo?.invoke() else { canvas?.redo(); edits++ }
+                },
+                onPages = { showPages = !showPages },
+                onDeviceSync = { showDeviceSync = true },
+                onSettings = { openSettings(SettingsPage.APPEARANCE) },
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+            PhoneNoteBottomDock(
+                screenWidthDp = screenConfig.screenWidthDp,
+                mode = mode,
+                pen = pen,
+                onMode = { picked ->
+                    canvas?.clearSelection()
+                    canvas?.clearImageSelection()
+                    canvas?.clearLassoSelection()
+                    mode = picked
+                },
+                onQuickColor = { rgb ->
+                    val alpha = pen.colorArgb and 0xFF000000.toInt()
+                    settings = settings + (mode to pen.copy(colorArgb = (rgb and 0xFFFFFF) or alpha))
+                },
+                onWidth = {
+                    settings = settings + (mode to pen.copy(
+                        width = it,
+                        maxWidth = if (pen.maxWidth > 0f) maxOf(pen.maxWidth, it) else 0f,
+                    ))
+                },
+                onFullPenSettings = { editingPen = true },
+                onPickImage = {
+                    pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onAddText = { replacingText = null; textPosition = null; showTextBox = true; mode = EditMode.TEXT },
+                onLayers = { showLayers = true },
+                onVoice = { showVoice = true },
+                onStudio = { showStudio = true },
+                onDeviceSync = { showDeviceSync = true },
+                onAddPage = { addingPage = true },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+
+        if (showDeviceSync) {
+            DeviceSyncSheet(onDismiss = { showDeviceSync = false })
         }
 
         // Above the page and the bar, on the same glass as the bar.
@@ -3856,7 +3919,7 @@ internal fun NoteScreen(
         }
 
     }
-        if (barDocked && !collapsed) {
+        if (!isPhone && barDocked && !collapsed) {
             toolbar(
                 Modifier.toolbarTurnMorph(barVertical to barRight, toolbarEffects)
                     .awayUpwards(chromeAway).then(when {
