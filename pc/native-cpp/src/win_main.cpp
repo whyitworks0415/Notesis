@@ -3,17 +3,21 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#include <cstring>
 #include <string>
 #include <vector>
 
 namespace {
 
+constexpr int ID_EDIT_INVITE = 100;
 constexpr int ID_EDIT_ROOM = 101;
 constexpr int ID_EDIT_PASS = 102;
 constexpr int ID_EDIT_PEER = 103;
 constexpr int ID_BTN_SYNC = 104;
 constexpr int ID_BTN_INVITE = 105;
 constexpr int ID_BTN_WEBAPP = 106;
+constexpr int ID_BTN_CONNECT_CODE = 107;
+constexpr int ID_BTN_MODE = 108;
 constexpr int ID_LIST_NOTES = 201;
 constexpr int ID_EDIT_NOTE_TITLE = 202;
 constexpr int ID_EDIT_NOTE_BODY = 203;
@@ -34,7 +38,10 @@ struct AppState {
     std::vector<notesis::SharedTodoItem> shownTodos;
     std::string selectedNoteId;
 
-    HWND hRoom{}, hPass{}, hPeer{}, hStatus{};
+    bool buildCodeUnlocked = false;
+    bool expertMode = false;
+
+    HWND hInvite{}, hRoomLabel{}, hRoom{}, hPassLabel{}, hPass{}, hPeerLabel{}, hPeer{}, hWebBtn{}, hModeBtn{}, hStatus{};
     HWND hNotesList{}, hNoteTitle{}, hNoteBody{};
     HWND hTodoList{}, hTodoInput{};
 };
@@ -53,6 +60,22 @@ void setStatus(const std::string& msg) {
     if (g_app && g_app->hStatus) SetWindowTextA(g_app->hStatus, msg.c_str());
 }
 
+void applyModeVisibility() {
+    if (!g_app) return;
+    int show = g_app->expertMode ? SW_SHOW : SW_HIDE;
+    ShowWindow(g_app->hRoomLabel, show);
+    ShowWindow(g_app->hRoom, show);
+    ShowWindow(g_app->hPassLabel, show);
+    ShowWindow(g_app->hPass, show);
+    ShowWindow(g_app->hPeerLabel, show);
+    ShowWindow(g_app->hPeer, show);
+    ShowWindow(g_app->hWebBtn, show);
+    if (g_app->hModeBtn) {
+        const char* label = g_app->expertMode ? "Mode: Expert" : (g_app->buildCodeUnlocked ? "Mode: Easy" : "Build Code");
+        SetWindowTextA(g_app->hModeBtn, label);
+    }
+}
+
 void refreshLists() {
     if (!g_app) return;
     g_app->shownNotes = g_app->workspace.liveNotes();
@@ -68,6 +91,15 @@ void refreshLists() {
     }
 }
 
+void syncWithPeerHostPort(const std::string& peer) {
+    auto colon = peer.find(':');
+    std::string host = colon == std::string::npos ? peer : peer.substr(0, colon);
+    int port = colon == std::string::npos ? 47895 : std::atoi(peer.substr(colon + 1).c_str());
+    bool ok = notesis::syncWithHttpPeer(host, port, g_app->workspace);
+    refreshLists();
+    setStatus(ok ? ("Synced with " + peer) : ("Ready locally (could not reach " + peer + ")"));
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE: {
@@ -77,38 +109,48 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 SendMessageA(ctl, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
                 return ctl;
             };
-            mk("STATIC", "Room:", 0, 12, 14, 42, 20, 0);
-            g_app->hRoom = mk("EDIT", "notesis-home", WS_BORDER | ES_AUTOHSCROLL, 56, 10, 130, 24, ID_EDIT_ROOM);
-            mk("STATIC", "Pass:", 0, 194, 14, 38, 20, 0);
-            g_app->hPass = mk("EDIT", "sync-pass", WS_BORDER | ES_AUTOHSCROLL, 234, 10, 120, 24, ID_EDIT_PASS);
-            mk("STATIC", "Peer IP:Port:", 0, 362, 14, 78, 20, 0);
-            g_app->hPeer = mk("EDIT", "127.0.0.1:47892", WS_BORDER | ES_AUTOHSCROLL, 444, 10, 135, 24, ID_EDIT_PEER);
-            mk("BUTTON", "Sync Now", BS_PUSHBUTTON, 588, 9, 86, 26, ID_BTN_SYNC);
-            mk("BUTTON", "Copy Link", BS_PUSHBUTTON, 680, 9, 86, 26, ID_BTN_INVITE);
-            mk("BUTTON", "Web App", BS_PUSHBUTTON, 772, 9, 84, 26, ID_BTN_WEBAPP);
+
+            // Row 1 (Easy mode default): Invite code box + Connect + Copy Code + Sync + Mode toggle
+            mk("STATIC", "Invite / Code:", 0, 12, 14, 78, 20, 0);
+            g_app->hInvite = mk("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 94, 10, 340, 24, ID_EDIT_INVITE);
+            mk("BUTTON", "Connect", BS_PUSHBUTTON, 442, 9, 86, 26, ID_BTN_CONNECT_CODE);
+            mk("BUTTON", "Copy Invite", BS_PUSHBUTTON, 534, 9, 100, 26, ID_BTN_INVITE);
+            mk("BUTTON", "Sync Now", BS_PUSHBUTTON, 640, 9, 96, 26, ID_BTN_SYNC);
+            g_app->hModeBtn = mk("BUTTON", "Build Code", BS_PUSHBUTTON, 742, 9, 114, 26, ID_BTN_MODE);
+
+            // Row 2 (Expert mode only, hidden by default)
+            g_app->hRoomLabel = mk("STATIC", "Room:", 0, 12, 44, 42, 20, 0);
+            g_app->hRoom = mk("EDIT", "notesis-home", WS_BORDER | ES_AUTOHSCROLL, 56, 40, 140, 24, ID_EDIT_ROOM);
+            g_app->hPassLabel = mk("STATIC", "Pass:", 0, 206, 44, 38, 20, 0);
+            g_app->hPass = mk("EDIT", "sync-pass", WS_BORDER | ES_AUTOHSCROLL, 246, 40, 130, 24, ID_EDIT_PASS);
+            g_app->hPeerLabel = mk("STATIC", "Peer IP:Port:", 0, 386, 44, 78, 20, 0);
+            g_app->hPeer = mk("EDIT", "127.0.0.1:47896", WS_BORDER | ES_AUTOHSCROLL, 468, 40, 200, 24, ID_EDIT_PEER);
+            g_app->hWebBtn = mk("BUTTON", "Open Web App", BS_PUSHBUTTON, 678, 39, 178, 26, ID_BTN_WEBAPP);
 
             // Left: Shared Notes
-            mk("STATIC", "Shared Notes (Synced with Tablet / Phone / Web)", 0, 12, 46, 420, 20, 0);
-            g_app->hNotesList = mk("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY, 12, 68, 210, 380, ID_LIST_NOTES);
-            g_app->hNoteTitle = mk("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 230, 68, 290, 24, ID_EDIT_NOTE_TITLE);
-            g_app->hNoteBody = mk("EDIT", "", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, 230, 98, 290, 314, ID_EDIT_NOTE_BODY);
-            mk("BUTTON", "+ New Note", BS_PUSHBUTTON, 230, 420, 110, 28, ID_BTN_NOTE_NEW);
-            mk("BUTTON", "Save & Sync", BS_PUSHBUTTON, 348, 420, 172, 28, ID_BTN_NOTE_SAVE);
+            mk("STATIC", "Shared Notes", 0, 12, 74, 420, 20, 0);
+            g_app->hNotesList = mk("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY, 12, 96, 210, 360, ID_LIST_NOTES);
+            g_app->hNoteTitle = mk("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 230, 96, 290, 24, ID_EDIT_NOTE_TITLE);
+            g_app->hNoteBody = mk("EDIT", "", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, 230, 126, 290, 294, ID_EDIT_NOTE_BODY);
+            mk("BUTTON", "+ New Note", BS_PUSHBUTTON, 230, 428, 110, 28, ID_BTN_NOTE_NEW);
+            mk("BUTTON", "Save", BS_PUSHBUTTON, 348, 428, 172, 28, ID_BTN_NOTE_SAVE);
 
             // Right: Shared Todo
-            mk("STATIC", "Shared Todo", 0, 536, 46, 320, 20, 0);
-            g_app->hTodoInput = mk("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 536, 68, 236, 24, ID_EDIT_TODO);
-            mk("BUTTON", "+ Add", BS_PUSHBUTTON, 778, 67, 78, 26, ID_BTN_TODO_ADD);
-            g_app->hTodoList = mk("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY, 536, 98, 320, 314, ID_LIST_TODOS);
-            mk("BUTTON", "Toggle Done", BS_PUSHBUTTON, 536, 420, 155, 28, ID_BTN_TODO_TOGGLE);
-            mk("BUTTON", "Delete Task", BS_PUSHBUTTON, 701, 420, 155, 28, ID_BTN_TODO_DEL);
+            mk("STATIC", "Shared Todo", 0, 536, 74, 320, 20, 0);
+            g_app->hTodoInput = mk("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 536, 96, 236, 24, ID_EDIT_TODO);
+            mk("BUTTON", "+ Add", BS_PUSHBUTTON, 778, 95, 78, 26, ID_BTN_TODO_ADD);
+            g_app->hTodoList = mk("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY, 536, 126, 320, 294, ID_LIST_TODOS);
+            mk("BUTTON", "Toggle Done", BS_PUSHBUTTON, 536, 428, 155, 28, ID_BTN_TODO_TOGGLE);
+            mk("BUTTON", "Delete Task", BS_PUSHBUTTON, 701, 428, 155, 28, ID_BTN_TODO_DEL);
 
-            g_app->hStatus = mk("STATIC", "Starting local C++ sync hub...", 0, 12, 462, 844, 22, ID_STATUS_TEXT);
+            g_app->hStatus = mk("STATIC", "Easy mode ready. Click 'Copy Invite' or paste a code to connect.", 0, 12, 468, 844, 22, ID_STATUS_TEXT);
 
-            g_app->server = std::make_unique<notesis::LocalSyncServer>(g_app->workspace, "notesis-home", "Notesis PC (C++)");
+            applyModeVisibility();
+
+            g_app->server = std::make_unique<notesis::LocalSyncServer>(g_app->workspace, "notesis-home", "Notesis PC");
             g_app->server->setOnChange([hwnd]() { PostMessageA(hwnd, WM_SYNC_REFRESH, 0, 0); });
             if (g_app->server->start(47895)) {
-                setStatus("Notesis PC (C++) Sync Hub listening on port " + std::to_string(g_app->server->port()) + " | Terminal bridge ready (/api/terminal)");
+                setStatus("Easy mode ready · Click 'Copy Invite' to connect Phone/Tablet, or paste a code and click 'Connect'.");
             }
             refreshLists();
             return 0;
@@ -147,7 +189,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     g_app->workspace.addTodo(txt, "PC");
                     SetWindowTextA(g_app->hTodoInput, "");
                     refreshLists();
-                    setStatus("Added shared todo: " + txt);
+                    setStatus("Added task: " + txt);
                 }
             } else if (id == ID_BTN_TODO_TOGGLE) {
                 int sel = static_cast<int>(SendMessageA(g_app->hTodoList, LB_GETCURSEL, 0, 0));
@@ -161,19 +203,51 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     g_app->workspace.deleteTodo(g_app->shownTodos[sel].id);
                     refreshLists();
                 }
+            } else if (id == ID_BTN_CONNECT_CODE) {
+                auto raw = getText(g_app->hInvite);
+                auto parsed = notesis::PairingInvite::decode(raw);
+                if (!parsed.has_value()) {
+                    setStatus("Invalid invite code. Paste a notesis-link:// code from your Tablet or Phone.");
+                } else {
+                    SetWindowTextA(g_app->hRoom, parsed->roomId.c_str());
+                    SetWindowTextA(g_app->hPass, parsed->passphrase.c_str());
+                    std::string lan = parsed->lanUrl;
+                    auto schemeEnd = lan.find("://");
+                    if (schemeEnd != std::string::npos) lan = lan.substr(schemeEnd + 3);
+                    auto slash = lan.find('/');
+                    if (slash != std::string::npos) lan = lan.substr(0, slash);
+                    if (!lan.empty()) {
+                        SetWindowTextA(g_app->hPeer, lan.c_str());
+                        syncWithPeerHostPort(lan);
+                    } else {
+                        setStatus("Invite applied (room: " + parsed->roomId + ").");
+                    }
+                    SetWindowTextA(g_app->hInvite, "");
+                }
+            } else if (id == ID_BTN_MODE) {
+                if (!g_app->buildCodeUnlocked) {
+                    auto candidate = getText(g_app->hInvite);
+                    if (notesis::verifyBuildCode(candidate)) {
+                        g_app->buildCodeUnlocked = true;
+                        g_app->expertMode = true;
+                        SetWindowTextA(g_app->hInvite, "");
+                        applyModeVisibility();
+                        setStatus("Build code verified · Expert mode enabled (click button again to switch back to Easy mode).");
+                    } else {
+                        setStatus("To unlock Expert mode, enter the build code in the top box and click 'Build Code'.");
+                    }
+                } else {
+                    g_app->expertMode = !g_app->expertMode;
+                    applyModeVisibility();
+                    setStatus(g_app->expertMode ? "Expert mode active (raw Room/Pass/Peer controls visible)." : "Easy mode active.");
+                }
             } else if (id == ID_BTN_SYNC) {
-                auto peer = getText(g_app->hPeer);
-                auto colon = peer.find(':');
-                std::string host = colon == std::string::npos ? peer : peer.substr(0, colon);
-                int port = colon == std::string::npos ? 47895 : std::atoi(peer.substr(colon + 1).c_str());
-                bool ok = notesis::syncWithHttpPeer(host, port, g_app->workspace);
-                refreshLists();
-                setStatus(ok ? ("Synced with " + peer) : ("Could not reach peer " + peer));
+                syncWithPeerHostPort(getText(g_app->hPeer));
             } else if (id == ID_BTN_INVITE) {
                 notesis::PairingInvite inv;
                 inv.roomId = getText(g_app->hRoom);
                 inv.passphrase = getText(g_app->hPass);
-                inv.hostName = "Notesis PC (C++)";
+                inv.hostName = "Notesis PC";
                 inv.hostKind = "pc_cpp";
                 inv.lanUrl = "http://127.0.0.1:" + std::to_string(g_app->server ? g_app->server->port() : 47895);
                 std::string codeStr = inv.encode();
@@ -187,9 +261,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     }
                     CloseClipboard();
                 }
-                setStatus("Copied pairing link to clipboard: " + codeStr.substr(0, 42) + "...");
+                setStatus("Invite code copied! Paste it in Notesis on your Tablet, Phone, or Web App.");
             } else if (id == ID_BTN_WEBAPP) {
-                ShellExecuteA(hwnd, "open", "http://127.0.0.1:47880", nullptr, nullptr, SW_SHOWNORMAL);
+                ShellExecuteA(hwnd, "open", "http://127.0.0.1:47896", nullptr, nullptr, SW_SHOWNORMAL);
             }
             return 0;
         }
@@ -216,9 +290,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) {
     RegisterClassA(&wc);
 
     HWND hwnd = CreateWindowExA(
-        0, wc.lpszClassName, "Notesis PC (C++ Native Sync)",
+        0, wc.lpszClassName, "Notesis PC",
         WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME & ~WS_MAXIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 886, 530,
+        CW_USEDEFAULT, CW_USEDEFAULT, 886, 540,
         nullptr, nullptr, hInst, nullptr);
     ShowWindow(hwnd, nShow);
     UpdateWindow(hwnd);

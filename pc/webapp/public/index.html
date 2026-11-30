@@ -29,17 +29,18 @@
 </head>
 <body>
   <header>
-    <h1>Notesis PC Web App</h1>
-    <span id="statusBadge" class="badge">Local Ready</span>
-    <input id="hubUrl" value="http://127.0.0.1:47895" placeholder="C++ Hub URL" style="width:200px" />
-    <button onclick="syncWithCppHub()">Sync C++ / LAN Hub</button>
-    <button class="ghost" onclick="copyInvite()">Copy Pairing Link</button>
+    <h1>Notesis PC</h1>
+    <span id="statusBadge" class="badge">Easy Mode</span>
+    <input id="hubUrl" class="expert-only" value="http://127.0.0.1:47895" placeholder="C++ Hub URL" style="width:200px;display:none" />
+    <button onclick="syncWithCppHub()">Sync</button>
+    <button class="ghost" onclick="copyInvite()">Copy Invite Code</button>
+    <button id="modeBtn" class="ghost" onclick="toggleMode()">Build Code</button>
   </header>
   <div class="tabs">
     <button class="tab active" onclick="showTab('notes', this)">Shared Notes</button>
     <button class="tab" onclick="showTab('todos', this)">Shared Todo</button>
-    <button class="tab" onclick="showTab('devices', this)">Device Linking</button>
-    <button class="tab" onclick="showTab('terminal', this)">PC Terminal Bridge</button>
+    <button class="tab" onclick="showTab('devices', this)">Connect Devices</button>
+    <button id="terminalTabBtn" class="tab expert-only" style="display:none" onclick="showTab('terminal', this)">PC Terminal Bridge</button>
   </div>
   <main>
     <section id="tab-notes" class="grid2">
@@ -69,18 +70,18 @@
     </section>
 
     <section id="tab-devices" class="card" style="display:none;max-width:760px">
-      <strong>Link Tablet, Phone & PC</strong>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <strong>Connect Tablet, Phone & PC</strong>
+      <p style="color:var(--muted);font-size:13px;margin:0">
+        1) Click <strong>Copy Invite Code</strong> to share from this PC, or 2) paste an invite code from your Tablet or Phone below.
+      </p>
+      <div style="display:flex;gap:8px">
+        <input id="inviteCode" placeholder="Paste invite code (notesis-link://...)" style="flex:1" />
+        <button onclick="applyInvite()">Connect</button>
+      </div>
+      <div class="expert-only" style="display:none;gap:8px;flex-wrap:wrap;margin-top:8px">
         <input id="roomId" value="notesis-home" placeholder="Room ID" />
         <input id="passphrase" value="sync-pass" placeholder="Passphrase" />
       </div>
-      <div style="display:flex;gap:8px">
-        <input id="inviteCode" placeholder="Paste notesis-link://... pairing code from Tablet or Phone" style="flex:1" />
-        <button onclick="applyInvite()">Apply Pairing Code</button>
-      </div>
-      <p style="color:var(--muted);font-size:13px">
-        All devices sharing the same Room ID + Passphrase sync Shared Notes and Shared Todos using HLC CRDT over LAN or AES-256-GCM encrypted relay.
-      </p>
     </section>
 
     <section id="tab-terminal" class="card" style="display:none;max-width:760px">
@@ -212,6 +213,52 @@
       }
     }
 
+    const BUILD_CODE_SHA256 = 'd8f75beea6cccc096f2657a59735bd3007af997a8762eb696f67d7df28572318';
+    let buildCodeUnlocked = localStorage.getItem('notesis_build_code') === '1';
+    let expertMode = buildCodeUnlocked && localStorage.getItem('notesis_expert_mode') === '1';
+
+    async function sha256Hex(text) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text.trim()));
+      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function applyModeUi() {
+      const show = buildCodeUnlocked && expertMode;
+      document.querySelectorAll('.expert-only').forEach(el => {
+        el.style.display = show ? (el.tagName === 'DIV' ? 'flex' : '') : 'none';
+      });
+      const modeBtn = document.getElementById('modeBtn');
+      const badge = document.getElementById('statusBadge');
+      if (modeBtn) modeBtn.textContent = show ? 'Mode: Expert' : (buildCodeUnlocked ? 'Mode: Easy' : 'Build Code');
+      if (badge && (badge.textContent === 'Easy Mode' || badge.textContent === 'Expert Mode')) {
+        badge.textContent = show ? 'Expert Mode' : 'Easy Mode';
+      }
+      if (!show && document.getElementById('tab-terminal').style.display !== 'none') {
+        showTab('notes', document.querySelector('.tab'));
+      }
+    }
+
+    async function toggleMode() {
+      if (!buildCodeUnlocked) {
+        const entered = prompt('Enter build code to unlock Easy / Expert mode switch:');
+        if (!entered) return;
+        const hash = await sha256Hex(entered);
+        if (hash !== BUILD_CODE_SHA256) {
+          alert('Incorrect build code.');
+          return;
+        }
+        buildCodeUnlocked = true;
+        expertMode = true;
+        localStorage.setItem('notesis_build_code', '1');
+        localStorage.setItem('notesis_expert_mode', '1');
+      } else {
+        expertMode = !expertMode;
+        localStorage.setItem('notesis_expert_mode', expertMode ? '1' : '0');
+      }
+      applyModeUi();
+    }
+
+    applyModeUi();
     refresh();
   </script>
 </body>

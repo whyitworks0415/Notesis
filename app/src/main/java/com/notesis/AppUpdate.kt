@@ -453,6 +453,7 @@ internal fun AppVersionSection(onLicenses: () -> Unit) {
     val scope = rememberCoroutineScope()
     var auto by remember { mutableStateOf(AppUpdate.autoCheck(context)) }
     var beta by remember { mutableStateOf(AppUpdate.isBeta(context)) }
+    LaunchedEffect(Unit) { AppExperience.init(context) }
     var askingCode by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -509,7 +510,26 @@ internal fun AppVersionSection(onLicenses: () -> Unit) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        TextButton(onClick = { beta = false; AppUpdate.setBeta(context, false) }) { Text("Stop getting test builds") }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Expert mode", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    if (AppExperience.isExpert) "Showing advanced tools, terminal, agent, and raw sync controls."
+                    else "Easy mode is active. Turn on to show advanced tools and raw sync controls.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            SkinSwitch(
+                checked = AppExperience.isExpert,
+                onCheckedChange = { AppExperience.setExpertMode(context, it) },
+            )
+        }
+        TextButton(onClick = {
+            beta = false
+            AppExperience.setBuildCodeActive(context, false)
+        }) { Text("Stop getting test builds") }
     } else {
         Text(
             "Updates are announced when the app opens. With a developer code this copy also gets the test builds released as manual updates.",
@@ -537,7 +557,7 @@ internal fun AppVersionSection(onLicenses: () -> Unit) {
             confirmButton = {
                 TextButton(enabled = code.isNotBlank(), onClick = {
                     if (AppUpdate.isBetaCode(code)) {
-                        AppUpdate.setBeta(context, true)
+                        AppExperience.setBuildCodeActive(context, true)
                         beta = true
                         askingCode = false
                     } else wrong = true

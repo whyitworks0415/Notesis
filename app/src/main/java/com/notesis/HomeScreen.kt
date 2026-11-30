@@ -306,7 +306,10 @@ internal fun HomeScreen(
     var deviceSyncTab by remember { mutableStateOf<Int?>(null) }
     val homeScreenConfig = LocalConfiguration.current
     val isPhone = isPhoneLayout(homeScreenConfig.screenWidthDp, homeScreenConfig.screenHeightDp)
-    LaunchedEffect(Unit) { DeviceSyncHub.init(context) }
+    LaunchedEffect(Unit) {
+        DeviceSyncHub.init(context)
+        AppExperience.init(context)
+    }
     var sortMenu by remember { mutableStateOf(false) }
     var tagFilter by remember { mutableStateOf<String?>(null) }
     var showHelp by remember { mutableStateOf(false) }
@@ -1083,21 +1086,6 @@ internal fun HomeScreen(
                                             onClick = { homeMore = false; onSettings() },
                                         )
                                         GlassMenuItem(
-                                            text = { Text("Terminal") },
-                                            leadingIcon = { Icon(AppIcons.terminal, contentDescription = null) },
-                                            onClick = { homeMore = false; TerminalSession.show() },
-                                        )
-                                        GlassMenuItem(
-                                            text = { Text("Ask an agent") },
-                                            leadingIcon = { Icon(AppIcons.ai, contentDescription = null) },
-                                            onClick = { homeMore = false; AgentChat.show(context) },
-                                        )
-                                        GlassMenuItem(
-                                            text = { Text("Agent connection") },
-                                            leadingIcon = { Icon(AppIcons.ai, contentDescription = null) },
-                                            onClick = { homeMore = false; AgentPanelState.open = true },
-                                        )
-                                        GlassMenuItem(
                                             text = { Text("Device sync") },
                                             leadingIcon = { Icon(Reicons.Category, contentDescription = null) },
                                             onClick = { homeMore = false; deviceSyncTab = 0 },
@@ -1108,30 +1096,57 @@ internal fun HomeScreen(
                                             onClick = { homeMore = false; deviceSyncTab = 1 },
                                         )
                                         GlassMenuItem(
-                                            text = { Text("Note graph") },
-                                            leadingIcon = { Icon(Reicons.Category, contentDescription = null) },
-                                            onClick = { homeMore = false; libraryHubTab = LibraryHubTab.GRAPH },
-                                        )
-                                        GlassMenuItem(
                                             text = { Text("Unified search") },
                                             leadingIcon = { Icon(AppIcons.search, contentDescription = null) },
                                             onClick = { homeMore = false; libraryHubTab = LibraryHubTab.SEARCH },
-                                        )
-                                        GlassMenuItem(
-                                            text = { Text("Decisions") },
-                                            leadingIcon = { Icon(Reicons.CheckBox, contentDescription = null) },
-                                            onClick = { homeMore = false; libraryHubTab = LibraryHubTab.DECISIONS },
                                         )
                                         GlassMenuItem(
                                             text = { Text("Template gallery") },
                                             leadingIcon = { Icon(AppIcons.note, contentDescription = null) },
                                             onClick = { homeMore = false; libraryHubTab = LibraryHubTab.TEMPLATES },
                                         )
-                                        GlassMenuItem(
-                                            text = { Text("Plugins & rules") },
-                                            leadingIcon = { Icon(AppIcons.tools, contentDescription = null) },
-                                            onClick = { homeMore = false; libraryHubTab = LibraryHubTab.AUTOMATIONS },
-                                        )
+                                        if (AppExperience.isExpert) {
+                                            GlassMenuItem(
+                                                text = { Text("Terminal") },
+                                                leadingIcon = { Icon(AppIcons.terminal, contentDescription = null) },
+                                                onClick = { homeMore = false; TerminalSession.show() },
+                                            )
+                                            GlassMenuItem(
+                                                text = { Text("Ask an agent") },
+                                                leadingIcon = { Icon(AppIcons.ai, contentDescription = null) },
+                                                onClick = { homeMore = false; AgentChat.show(context) },
+                                            )
+                                            GlassMenuItem(
+                                                text = { Text("Agent connection") },
+                                                leadingIcon = { Icon(AppIcons.ai, contentDescription = null) },
+                                                onClick = { homeMore = false; AgentPanelState.open = true },
+                                            )
+                                            GlassMenuItem(
+                                                text = { Text("Note graph") },
+                                                leadingIcon = { Icon(Reicons.Category, contentDescription = null) },
+                                                onClick = { homeMore = false; libraryHubTab = LibraryHubTab.GRAPH },
+                                            )
+                                            GlassMenuItem(
+                                                text = { Text("Decisions") },
+                                                leadingIcon = { Icon(Reicons.CheckBox, contentDescription = null) },
+                                                onClick = { homeMore = false; libraryHubTab = LibraryHubTab.DECISIONS },
+                                            )
+                                            GlassMenuItem(
+                                                text = { Text("Plugins & rules") },
+                                                leadingIcon = { Icon(AppIcons.tools, contentDescription = null) },
+                                                onClick = { homeMore = false; libraryHubTab = LibraryHubTab.AUTOMATIONS },
+                                            )
+                                        }
+                                        if (AppExperience.buildCodeActive) {
+                                            GlassMenuItem(
+                                                text = { Text(if (AppExperience.isExpert) "Switch to Easy mode" else "Switch to Expert mode") },
+                                                leadingIcon = { Icon(Reicons.Tune, contentDescription = null) },
+                                                onClick = {
+                                                    homeMore = false
+                                                    AppExperience.setExpertMode(context, !AppExperience.isExpert)
+                                                },
+                                            )
+                                        }
                                         if (narrowLibrary) {
                                             GlassMenuItem(
                                                 text = { Text("New folder") },

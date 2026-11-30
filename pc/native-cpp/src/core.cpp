@@ -315,6 +315,15 @@ std::string deriveRoomKeyHex(const std::string& roomId, const std::string& passp
     return sha256Hex("notesis-room-v1:" + roomId + ":" + passphrase);
 }
 
+bool verifyBuildCode(const std::string& code) {
+    size_t start = 0;
+    while (start < code.size() && (code[start] == ' ' || code[start] == '\t' || code[start] == '\r' || code[start] == '\n')) ++start;
+    size_t end = code.size();
+    while (end > start && (code[end - 1] == ' ' || code[end - 1] == '\t' || code[end - 1] == '\r' || code[end - 1] == '\n')) --end;
+    static constexpr const char* kBuildCodeSha256 = "d8f75beea6cccc096f2657a59735bd3007af997a8762eb696f67d7df28572318";
+    return sha256Hex(code.substr(start, end - start)) == kBuildCodeSha256;
+}
+
 std::string base64UrlEncode(const std::string& raw) {
     static constexpr char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     std::string out;

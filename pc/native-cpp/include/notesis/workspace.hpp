@@ -161,4 +161,7 @@ private:
 /** Synchronizes local CRDT state with a remote HTTP peer/hub (`POST /api/sync`). */
 bool syncWithHttpPeer(const std::string& host, int port, SharedWorkspaceCrdt& workspace);
 
+/** Verifies the developer/build code by SHA-256 without storing plaintext. */
+bool verifyBuildCode(const std::string& code);
+
 } // namespace notesis

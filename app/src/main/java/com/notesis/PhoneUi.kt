@@ -231,15 +231,21 @@ internal fun PhoneNoteBottomDock(
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         SettingsChoiceChip(selected = mode == EditMode.READ, onClick = { showMoreTray = false; onMode(EditMode.READ) }, label = "Read")
                         SettingsChoiceChip(selected = mode == EditMode.SHAPE, onClick = { showMoreTray = false; onMode(EditMode.SHAPE) }, label = "Shape")
-                        SettingsChoiceChip(selected = mode == EditMode.MASK, onClick = { showMoreTray = false; onMode(EditMode.MASK) }, label = "Mask")
+                        if (AppExperience.isExpert) {
+                            SettingsChoiceChip(selected = mode == EditMode.MASK, onClick = { showMoreTray = false; onMode(EditMode.MASK) }, label = "Mask")
+                        }
                         SettingsChoiceChip(selected = false, onClick = { showMoreTray = false; onPickImage() }, label = "Picture")
                         SettingsChoiceChip(selected = false, onClick = { showMoreTray = false; onAddText() }, label = "+ Text")
                     }
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         SettingsChoiceChip(selected = false, onClick = { showMoreTray = false; onAddPage() }, label = "Add page")
-                        SettingsChoiceChip(selected = false, onClick = { showMoreTray = false; onLayers() }, label = "Layers")
+                        if (AppExperience.isExpert) {
+                            SettingsChoiceChip(selected = false, onClick = { showMoreTray = false; onLayers() }, label = "Layers")
+                        }
                         SettingsChoiceChip(selected = false, onClick = { showMoreTray = false; onVoice() }, label = "Voice")
-                        SettingsChoiceChip(selected = false, onClick = { showMoreTray = false; onStudio() }, label = "Studio")
+                        if (AppExperience.isExpert) {
+                            SettingsChoiceChip(selected = false, onClick = { showMoreTray = false; onStudio() }, label = "Studio")
+                        }
                         SettingsChoiceChip(selected = false, onClick = { showMoreTray = false; onDeviceSync() }, label = "Device sync")
                     }
                 }

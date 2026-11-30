@@ -551,7 +551,10 @@ internal fun NoteScreen(
     var showDeviceSync by remember { mutableStateOf(false) }
     val screenConfig = LocalConfiguration.current
     val isPhone = isPhoneLayout(screenConfig.screenWidthDp, screenConfig.screenHeightDp)
-    LaunchedEffect(Unit) { DeviceSyncHub.init(context) }
+    LaunchedEffect(Unit) {
+        DeviceSyncHub.init(context)
+        AppExperience.init(context)
+    }
     val workspaceSession = remember(note.id) { NoteWorkspaceSession(note.id, store.noteDir(note.id)) }
     val workspaceRenderer = remember(note.id) { WorkspaceCanvasOverlayRenderer() }
     DisposableEffect(workspaceSession) {

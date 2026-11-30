@@ -613,7 +613,9 @@ internal fun DeviceSyncSheet(
 ) {
     val context = LocalContext.current
     DeviceSyncHub.init(context)
+    AppExperience.init(context)
     DeviceSyncHub.version
+    val easyMode = AppExperience.isEasy
     val state = rememberToolPanelState()
     val close = { state.close(onDismiss) }
     var tab by remember(initialTab) { mutableIntStateOf(initialTab) }
@@ -638,46 +640,103 @@ internal fun DeviceSyncSheet(
 
         when (tab) {
             0 -> {
-                PanelSectionHeader("This device")
-                Text(
-                    "${DeviceSyncHub.displayName} · ${when (DeviceSyncHub.mode) {
-                        TransportMode.OFFLINE -> "Offline"
-                        TransportMode.LAN_DIRECT -> "Wi-Fi P2P (port ${DeviceSyncHub.hostedPort})"
-                        TransportMode.RELAY_ENCRYPTED -> "Encrypted relay"
-                    }}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Ui.Space.xs)) {
-                    OutlinedTextField(room, { room = it }, label = { Text("Room ID") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(pass, { pass = it }, label = { Text("Passphrase") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Ui.Space.xs)) {
-                    Button(onClick = {
-                        DeviceSyncHub.saveSettings(context, DeviceSyncHub.displayName, room, pass)
-                        DeviceSyncHub.startLanHost(context)
-                    }) { Text("Start Wi-Fi hub") }
-                    OutlinedButton(onClick = {
-                        DeviceSyncHub.saveSettings(context, DeviceSyncHub.displayName, room, pass)
-                        val ok = DeviceSyncHub.connectByUrl(context, endpoint, isLan = endpoint.contains("192.168.") || endpoint.contains("127.0.0.1"))
-                        KToast.makeText(context, if (ok) "Connected to device" else "Connection failed", android.widget.Toast.LENGTH_SHORT).show()
-                    }) { Text("Connect PC / Phone") }
-                    if (DeviceSyncHub.mode != TransportMode.OFFLINE) {
-                        TextButton(onClick = { DeviceSyncHub.disconnect() }) { Text("Disconnect") }
+                val copyInvite = {
+                    if (DeviceSyncHub.passphrase.isBlank()) {
+                        val autoPass = UUID.randomUUID().toString().take(8)
+                        pass = autoPass
+                        DeviceSyncHub.saveSettings(context, DeviceSyncHub.displayName, room.ifBlank { "notesis-home" }, autoPass)
                     }
+                    val code = DeviceSyncHub.currentInvite().encode()
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Notesis invite code", code))
+                    KToast.makeText(context, "Invite code copied", android.widget.Toast.LENGTH_SHORT).show()
                 }
-                OutlinedTextField(endpoint, { endpoint = it }, label = { Text("PC or Phone WebSocket URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
-                PanelSectionHeader("Pairing code")
-                val myCode = DeviceSyncHub.currentInvite().encode()
-                Text(AnnotatedString(myCode.take(54) + "…"), fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Ui.Space.xs), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(inviteInput, { inviteInput = it }, label = { Text("Paste pairing code") }, singleLine = true, modifier = Modifier.weight(1f))
-                    Button(enabled = inviteInput.isNotBlank(), onClick = {
-                        val ok = DeviceSyncHub.joinWithInviteCode(context, inviteInput)
-                        KToast.makeText(context, if (ok) "Paired with device" else "Invalid pairing code", android.widget.Toast.LENGTH_SHORT).show()
-                        if (ok) { room = DeviceSyncHub.roomId; pass = DeviceSyncHub.passphrase; inviteInput = "" }
-                    }) { Text("Link") }
+                if (easyMode) {
+                    PanelSectionHeader("1. Share from this device")
+                    Text(
+                        if (DeviceSyncHub.mode == TransportMode.OFFLINE)
+                            "Turn on sharing, then copy the invite code to connect your PC or phone on the same Wi-Fi."
+                        else "Sharing is on. Copy the invite code and paste it on your other device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Ui.Space.xs)) {
+                        if (DeviceSyncHub.mode == TransportMode.OFFLINE) {
+                            Button(
+                                onClick = {
+                                    val safeRoom = room.ifBlank { "notesis-home" }
+                                    val safePass = pass.ifBlank { UUID.randomUUID().toString().take(8) }
+                                    room = safeRoom; pass = safePass
+                                    DeviceSyncHub.saveSettings(context, DeviceSyncHub.displayName, safeRoom, safePass)
+                                    DeviceSyncHub.startLanHost(context)
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Turn on sharing") }
+                        } else {
+                            OutlinedButton(
+                                onClick = { DeviceSyncHub.disconnect() },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Stop sharing") }
+                        }
+                        OutlinedButton(onClick = copyInvite, modifier = Modifier.weight(1f)) {
+                            Text("Copy invite code")
+                        }
+                    }
+
+                    Spacer(Modifier.height(Ui.Space.xs))
+                    PanelSectionHeader("2. Connect to another device")
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Ui.Space.xs), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(inviteInput, { inviteInput = it }, label = { Text("Paste invite code") }, singleLine = true, modifier = Modifier.weight(1f))
+                        Button(enabled = inviteInput.isNotBlank(), onClick = {
+                            val ok = DeviceSyncHub.joinWithInviteCode(context, inviteInput)
+                            KToast.makeText(context, if (ok) "Connected to device" else "Invalid invite code", android.widget.Toast.LENGTH_SHORT).show()
+                            if (ok) { room = DeviceSyncHub.roomId; pass = DeviceSyncHub.passphrase; inviteInput = "" }
+                        }) { Text("Connect") }
+                    }
+                } else {
+                    PanelSectionHeader("This device")
+                    Text(
+                        "${DeviceSyncHub.displayName} · ${when (DeviceSyncHub.mode) {
+                            TransportMode.OFFLINE -> "Offline"
+                            TransportMode.LAN_DIRECT -> "Wi-Fi P2P (port ${DeviceSyncHub.hostedPort})"
+                            TransportMode.RELAY_ENCRYPTED -> "Encrypted relay"
+                        }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Ui.Space.xs)) {
+                        OutlinedTextField(room, { room = it }, label = { Text("Room ID") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(pass, { pass = it }, label = { Text("Passphrase") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Ui.Space.xs)) {
+                        Button(onClick = {
+                            DeviceSyncHub.saveSettings(context, DeviceSyncHub.displayName, room, pass)
+                            DeviceSyncHub.startLanHost(context)
+                        }) { Text("Start Wi-Fi hub") }
+                        OutlinedButton(onClick = {
+                            DeviceSyncHub.saveSettings(context, DeviceSyncHub.displayName, room, pass)
+                            val ok = DeviceSyncHub.connectByUrl(context, endpoint, isLan = endpoint.contains("192.168.") || endpoint.contains("127.0.0.1"))
+                            KToast.makeText(context, if (ok) "Connected to device" else "Connection failed", android.widget.Toast.LENGTH_SHORT).show()
+                        }) { Text("Connect PC / Phone") }
+                        OutlinedButton(onClick = copyInvite) { Text("Copy invite code") }
+                        if (DeviceSyncHub.mode != TransportMode.OFFLINE) {
+                            TextButton(onClick = { DeviceSyncHub.disconnect() }) { Text("Disconnect") }
+                        }
+                    }
+                    OutlinedTextField(endpoint, { endpoint = it }, label = { Text("PC or Phone WebSocket URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                    PanelSectionHeader("Pairing code")
+                    val myCode = DeviceSyncHub.currentInvite().encode()
+                    Text(AnnotatedString(myCode.take(54) + "…"), fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Ui.Space.xs), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(inviteInput, { inviteInput = it }, label = { Text("Paste pairing code") }, singleLine = true, modifier = Modifier.weight(1f))
+                        Button(enabled = inviteInput.isNotBlank(), onClick = {
+                            val ok = DeviceSyncHub.joinWithInviteCode(context, inviteInput)
+                            KToast.makeText(context, if (ok) "Paired with device" else "Invalid pairing code", android.widget.Toast.LENGTH_SHORT).show()
+                            if (ok) { room = DeviceSyncHub.roomId; pass = DeviceSyncHub.passphrase; inviteInput = "" }
+                        }) { Text("Link") }
+                    }
                 }
 
                 PanelSectionHeader("Linked devices (${DeviceSyncHub.pairedDevices.size})")
