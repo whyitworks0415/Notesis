@@ -548,13 +548,9 @@ internal fun NoteScreen(
     var splitPickingFor by remember { mutableStateOf<Int?>(null) }
     var choosingSplit by remember { mutableStateOf(false) }
     var showStudio by remember { mutableStateOf(false) }
-    var showDeviceSync by remember { mutableStateOf(false) }
     val screenConfig = LocalConfiguration.current
     val isPhone = isPhoneLayout(screenConfig.screenWidthDp, screenConfig.screenHeightDp)
-    LaunchedEffect(Unit) {
-        DeviceSyncHub.init(context)
-        AppExperience.init(context)
-    }
+    LaunchedEffect(Unit) { AppExperience.init(context) }
     val workspaceSession = remember(note.id) { NoteWorkspaceSession(note.id, store.noteDir(note.id)) }
     val workspaceRenderer = remember(note.id) { WorkspaceCanvasOverlayRenderer() }
     DisposableEffect(workspaceSession) {
@@ -1584,10 +1580,10 @@ internal fun NoteScreen(
                     if (liquidBackdrop != null) {
                         Modifier.captureLiquidGlassBackdrop(
                             liquidBackdrop,
-                            // While anything writes, scrolls or slides, the glass keeps the last
-                            // recording: the page drawn again each frame of that is what made it stutter.
+                            // Pause only while the pen is writing or chrome is animating; keep live
+                            // 1:1 reflections while panning/scrolling the page so glass never freezes or shifts.
                             paused = { !turnStale() &&
-                                (movingPage || InteractionGovernor.observed != Interaction.IDLE || ChromeMotion.busy ||
+                                (InteractionGovernor.observed == Interaction.WRITING || ChromeMotion.busy ||
                                     (sharedScreen && !WindowFocus.focused)) },
                             source = pageBackdrop,
                         )
@@ -2314,7 +2310,6 @@ internal fun NoteScreen(
                 pageLabel = "${currentPage + 1}/$pageCount",
                 canUndo = canUndoNow,
                 canRedo = canRedoNow,
-                syncOnline = DeviceSyncHub.mode != TransportMode.OFFLINE,
                 onBack = onBack,
                 onUndo = {
                     val pane = paneViews[activePane]?.takeIf { activePane != 0 }
@@ -2325,7 +2320,6 @@ internal fun NoteScreen(
                     if (pane != null) pane.onRedo?.invoke() else { canvas?.redo(); edits++ }
                 },
                 onPages = { showPages = !showPages },
-                onDeviceSync = { showDeviceSync = true },
                 onSettings = { openSettings(SettingsPage.APPEARANCE) },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
@@ -2357,14 +2351,9 @@ internal fun NoteScreen(
                 onLayers = { showLayers = true },
                 onVoice = { showVoice = true },
                 onStudio = { showStudio = true },
-                onDeviceSync = { showDeviceSync = true },
                 onAddPage = { addingPage = true },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
-        }
-
-        if (showDeviceSync) {
-            DeviceSyncSheet(onDismiss = { showDeviceSync = false })
         }
 
         // Above the page and the bar, on the same glass as the bar.

@@ -76,6 +76,10 @@ internal val LocalLiquidGlassEffectsAllowed = compositionLocalOf<Boolean?> { nul
 @Composable
 fun rememberLiquidGlassBackdrop(): LayerBackdrop = rememberLayerBackdrop()
 
+private val lastBackdropRecordMs = java.util.Collections.synchronizedMap(
+    java.util.WeakHashMap<androidx.compose.ui.graphics.layer.GraphicsLayer, Long>(),
+)
+
 /** 컨트롤이 굴절시킬 배경을 기록합니다. 컨트롤 자체에는 붙이지 않습니다. */
 fun Modifier.captureLiquidGlassBackdrop(
     backdrop: LayerBackdrop,
@@ -84,10 +88,9 @@ fun Modifier.captureLiquidGlassBackdrop(
     source: (DrawScope.() -> Unit)? = null,
 ): Modifier {
     if (paused == null && source == null) return layerBackdrop(backdrop)
-    // The page's screen origin is supplied by GlassPopupBackdrop. Avoid a
-    // second page recording and full-screen texture upload during input, and
-    // downscale backdrop recording during active motion/writing or warm states
-    // so live glass stays cool on tablet GPUs.
+    // Always record at 1:1 screen coordinates (never downscale the LayerBackdrop
+    // texture, which caused reflections to shrink and shift while panning or
+    // scrolling). Thermal protection is handled by cadence pacing instead.
     return this.drawWithContent {
         val layer = backdrop.graphicsLayer
         val requested = IntSize(size.width.toInt(), size.height.toInt())
@@ -99,17 +102,15 @@ fun Modifier.captureLiquidGlassBackdrop(
             sustainedActiveMs = 0L,
             refreshHz = InteractionGovernor.refreshHz,
         )
-        val recordScale = if (source != null) profile.backdropScale else 1f
-        val scaledTarget = if (recordScale < 0.99f && requested.width > 0 && requested.height > 0) {
-            IntSize(
-                kotlin.math.ceil(requested.width * recordScale).toInt().coerceAtLeast(1),
-                kotlin.math.ceil(requested.height * recordScale).toInt().coerceAtLeast(1),
-            )
-        } else requested
-        val recordNow = !layer.isReleased && shouldRecordGlassBackdrop(layer.size, scaledTarget, hold)
+        val sizeChanged = layer.size != requested
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        val lastMs = lastBackdropRecordMs[layer] ?: 0L
+        val pacedOk = sizeChanged || profile.minIntervalMs <= 0L || (nowMs - lastMs) >= profile.minIntervalMs
+        val recordNow = !layer.isReleased && shouldRecordGlassBackdrop(layer.size, requested, hold) && pacedOk
         if (source == null) {
             if (recordNow) {
                 BackdropLayerScale.set(layer, 1f)
+                lastBackdropRecordMs[layer] = nowMs
                 // Record once and composite the layer rather than drawing the whole screen twice.
                 layer.record(requested) { this@drawWithContent.drawContent() }
                 drawLayer(layer)
@@ -119,14 +120,9 @@ fun Modifier.captureLiquidGlassBackdrop(
         } else {
             drawContent()
             if (recordNow) {
-                BackdropLayerScale.set(layer, recordScale)
-                layer.record(scaledTarget) {
-                    if (recordScale < 0.99f) {
-                        scale(recordScale, recordScale, pivot = androidx.compose.ui.geometry.Offset.Zero) { source() }
-                    } else {
-                        source()
-                    }
-                }
+                BackdropLayerScale.set(layer, 1f)
+                lastBackdropRecordMs[layer] = nowMs
+                layer.record(requested) { source() }
             }
         }
     }
@@ -452,8 +448,8 @@ internal fun Modifier.glassHairline(shape: Shape, dark: Boolean): Modifier = dra
  * icons and text drawn on top, so those stay sharp.
  */
 @Composable
-internal fun Modifier.liquidGlassPane(shape: Shape, panel: Boolean = false, shadow: Boolean = true): Modifier {
-    val look = LocalSkinSettings.current
+internal fun Modifier.liquidGlassPane(shape: Shape, panel: Boolean = false, shadow: Boolean = true, role: ChromeRole? = null): Modifier {
+    val look = LocalSkinSettings.current.forRole(role)
     val opacity = look.liquidGlassToolbarOpacity.coerceIn(0f, 1f).let {
         if (panel) maxOf(it, LIQUID_PANEL_MIN_OPACITY) else it
     }

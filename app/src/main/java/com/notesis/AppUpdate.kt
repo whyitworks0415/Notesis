@@ -515,8 +515,8 @@ internal fun AppVersionSection(onLicenses: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text("Expert mode", style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    if (AppExperience.isExpert) "Showing advanced tools, terminal, agent, and raw sync controls."
-                    else "Easy mode is active. Turn on to show advanced tools and raw sync controls.",
+                    if (AppExperience.isExpert) "Showing advanced tools, terminal, and agent controls."
+                    else "Easy mode is active. Turn on to show advanced tools.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

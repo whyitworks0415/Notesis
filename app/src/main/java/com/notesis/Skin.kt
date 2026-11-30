@@ -272,8 +272,8 @@ internal fun edgePanelShape(radius: Dp, flushEnd: Boolean): RoundedCornerShape =
 /** The shadow a floating bar or panel casts, where shadows are on. */
 private val CHROME_SHADOW = 4.dp
 
-/** Which kind of chrome a surface is: the toolbar sits a tone lower than what opens from it. */
-enum class ChromeRole { TOOLBAR, POPUP, SIDEBAR }
+/** Which kind of chrome a surface is: each role can tune its own blur, frost, transparency, colour and darkening. */
+enum class ChromeRole { TOOLBAR, POPUP, SIDEBAR, BUTTON }
 
 /**
  * What the glass has to look through.
@@ -431,10 +431,11 @@ fun SkinSurface(
         return
     }
     val tokens = skin.tokens()
+    val roleSettings = LocalSkinSettings.current.forRole(role)
     val surfaceModifier = if (skin == Skin.LIQUID_GLASS) {
         // A round rectangle, as in the other looks: Backdrop's lens can take no other outline.
         modifier.liquidGlassSurface(
-            shape, LocalSkinSettings.current,
+            shape, roleSettings,
             elevation = if (flush) 0.dp else tokens.shadow, rim = !flush,
             fullResolution = true,
         ).then(if (flush) Modifier.flushEdge(tokens) else Modifier).chromeVeil(role, shape)
@@ -484,7 +485,7 @@ internal fun Modifier.skinMaterial(
                 fill = if (panel) MaterialTheme.colorScheme.surfaceContainerHigh else null)
             .glassEdge(skin.tokens(), shape)
             .chromeVeil(role, shape)
-        Skin.LIQUID_GLASS -> liquidGlassPane(shape, panel = panel, shadow = shadow).chromeVeil(role, shape)
+        Skin.LIQUID_GLASS -> liquidGlassPane(shape, panel = panel, shadow = shadow, role = role).chromeVeil(role, shape)
     }
 }
 

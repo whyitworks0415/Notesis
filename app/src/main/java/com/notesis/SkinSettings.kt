@@ -97,6 +97,7 @@ data class SkinSettings(
     val toolbarClarity: Float = 1f,
     val popupClarity: Float = 1f,
     val sidebarClarity: Float = 1f,
+    val buttonClarity: Float = 1f,
     /** How far the page is dimmed behind a tool panel. */
     val popupDim: Float = DEFAULT_POPUP_DIM,
     /**
@@ -107,9 +108,21 @@ data class SkinSettings(
     val toolbarColor: Int = 0,
     val popupColor: Int = 0,
     val sidebarColor: Int = 0,
+    val buttonColor: Int = 0,
     val toolbarDarken: Float = 0f,
     val popupDarken: Float = 0f,
     val sidebarDarken: Float = 0f,
+    val buttonDarken: Float = 0f,
+    /** Per-surface blur (dp; negative means follow the global blur). */
+    val toolbarBlur: Float = -1f,
+    val popupBlur: Float = -1f,
+    val sidebarBlur: Float = -1f,
+    val buttonBlur: Float = -1f,
+    /** Per-surface frost (0..1; negative means follow the global frost). */
+    val toolbarFrost: Float = -1f,
+    val popupFrost: Float = -1f,
+    val sidebarFrost: Float = -1f,
+    val buttonFrost: Float = -1f,
 ) {
     /** These settings as JSON, written over [kept] so that keys this version does not read stay as they were. */
     fun toJson(kept: String? = null): String = (runCatching { JSONObject(kept.orEmpty()) }.getOrNull() ?: JSONObject())
@@ -142,10 +155,16 @@ data class SkinSettings(
         .put("toolbarClarity", toolbarClarity.toDouble())
         .put("popupClarity", popupClarity.toDouble())
         .put("sidebarClarity", sidebarClarity.toDouble())
+        .put("buttonClarity", buttonClarity.toDouble())
         .put("popupDim", popupDim.toDouble())
-        .put("toolbarColor", toolbarColor).put("popupColor", popupColor).put("sidebarColor", sidebarColor)
+        .put("toolbarColor", toolbarColor).put("popupColor", popupColor)
+        .put("sidebarColor", sidebarColor).put("buttonColor", buttonColor)
         .put("toolbarDarken", toolbarDarken.toDouble()).put("popupDarken", popupDarken.toDouble())
-        .put("sidebarDarken", sidebarDarken.toDouble())
+        .put("sidebarDarken", sidebarDarken.toDouble()).put("buttonDarken", buttonDarken.toDouble())
+        .put("toolbarBlur", toolbarBlur.toDouble()).put("popupBlur", popupBlur.toDouble())
+        .put("sidebarBlur", sidebarBlur.toDouble()).put("buttonBlur", buttonBlur.toDouble())
+        .put("toolbarFrost", toolbarFrost.toDouble()).put("popupFrost", popupFrost.toDouble())
+        .put("sidebarFrost", sidebarFrost.toDouble()).put("buttonFrost", buttonFrost.toDouble())
         .toString()
 
     /** [role]'s own background colour, 0 for the theme's surface. */
@@ -153,6 +172,7 @@ data class SkinSettings(
         ChromeRole.TOOLBAR -> toolbarColor
         ChromeRole.POPUP -> popupColor
         ChromeRole.SIDEBAR -> sidebarColor
+        ChromeRole.BUTTON -> buttonColor
     }
 
     /** How much darker [role] is drawn. */
@@ -160,17 +180,76 @@ data class SkinSettings(
         ChromeRole.TOOLBAR -> toolbarDarken
         ChromeRole.POPUP -> popupDarken
         ChromeRole.SIDEBAR -> sidebarDarken
+        ChromeRole.BUTTON -> buttonDarken
     }
 
-    /** [role] given its own transparency, colour and darkening. */
-    fun withRole(role: ChromeRole, clarity: Float = clarityOf(role), color: Int = colorOf(role),
-                 darken: Float = darkenOf(role)): SkinSettings {
+    /** [role]'s own blur in dp (falls back to global blur when unset). */
+    fun blurOverrideOf(role: ChromeRole): Float = when (role) {
+        ChromeRole.TOOLBAR -> toolbarBlur
+        ChromeRole.POPUP -> popupBlur
+        ChromeRole.SIDEBAR -> sidebarBlur
+        ChromeRole.BUTTON -> buttonBlur
+    }
+
+    fun blurOf(role: ChromeRole): Float {
+        val ov = blurOverrideOf(role)
+        if (ov >= 0f) return ov
+        return if (liquidStyle == LiquidStyle.IOS) ios.blur else blur
+    }
+
+    /** [role]'s own frost in 0..1 (falls back to global frost when unset). */
+    fun frostOverrideOf(role: ChromeRole): Float = when (role) {
+        ChromeRole.TOOLBAR -> toolbarFrost
+        ChromeRole.POPUP -> popupFrost
+        ChromeRole.SIDEBAR -> sidebarFrost
+        ChromeRole.BUTTON -> buttonFrost
+    }
+
+    fun frostOf(role: ChromeRole): Float {
+        val ov = frostOverrideOf(role)
+        if (ov >= 0f) return ov
+        return if (liquidStyle == LiquidStyle.IOS) (ios.frost / IosGlass.FROST_RANGE.endInclusive).coerceIn(0f, 1f) else frost
+    }
+
+    /** Returns a copy of these settings with [role]'s blur and frost applied for rendering. */
+    fun forRole(role: ChromeRole?): SkinSettings {
+        if (role == null) return this
+        val bOv = blurOverrideOf(role)
+        val fOv = frostOverrideOf(role)
+        if (bOv < 0f && fOv < 0f) return this
+        val effBlur = if (bOv >= 0f) bOv.coerceIn(BLUR_RANGE) else blur
+        val effFrost = if (fOv >= 0f) fOv.coerceIn(0f, 1f) else frost
+        val effVibrancy = if (fOv >= 0f) 0.2f + 0.8f * effFrost else vibrancy
+        val effIos = ios.copy(
+            blur = if (bOv >= 0f) bOv.coerceIn(IosGlass.BLUR_RANGE) else ios.blur,
+            frost = if (fOv >= 0f) (effFrost * IosGlass.FROST_RANGE.endInclusive).coerceIn(IosGlass.FROST_RANGE) else ios.frost,
+            frostOpacity = if (fOv >= 0f) (0.25f + 0.70f * effFrost).coerceIn(0f, 1f) else ios.frostOpacity,
+        )
+        return copy(
+            blur = if (bOv >= 0f) effBlur else BLUR_RANGE.endInclusive * effFrost,
+            vibrancy = effVibrancy,
+            ios = effIos,
+        )
+    }
+
+    /** [role] given its own transparency, colour, darkening, blur and frost. */
+    fun withRole(
+        role: ChromeRole,
+        clarity: Float = clarityOf(role),
+        color: Int = colorOf(role),
+        darken: Float = darkenOf(role),
+        blurOverride: Float = blurOverrideOf(role),
+        frostOverride: Float = frostOverrideOf(role),
+    ): SkinSettings {
         val c = clarity.coerceIn(0f, 1f)
         val d = darken.coerceIn(DARKEN_RANGE)
+        val b = if (blurOverride < 0f) -1f else blurOverride.coerceIn(BLUR_RANGE)
+        val f = if (frostOverride < 0f) -1f else frostOverride.coerceIn(0f, 1f)
         return when (role) {
-            ChromeRole.TOOLBAR -> copy(toolbarClarity = c, toolbarColor = color, toolbarDarken = d)
-            ChromeRole.POPUP -> copy(popupClarity = c, popupColor = color, popupDarken = d)
-            ChromeRole.SIDEBAR -> copy(sidebarClarity = c, sidebarColor = color, sidebarDarken = d)
+            ChromeRole.TOOLBAR -> copy(toolbarClarity = c, toolbarColor = color, toolbarDarken = d, toolbarBlur = b, toolbarFrost = f)
+            ChromeRole.POPUP -> copy(popupClarity = c, popupColor = color, popupDarken = d, popupBlur = b, popupFrost = f)
+            ChromeRole.SIDEBAR -> copy(sidebarClarity = c, sidebarColor = color, sidebarDarken = d, sidebarBlur = b, sidebarFrost = f)
+            ChromeRole.BUTTON -> copy(buttonClarity = c, buttonColor = color, buttonDarken = d, buttonBlur = b, buttonFrost = f)
         }
     }
 
@@ -179,6 +258,7 @@ data class SkinSettings(
         ChromeRole.TOOLBAR -> toolbarClarity
         ChromeRole.POPUP -> popupClarity
         ChromeRole.SIDEBAR -> sidebarClarity
+        ChromeRole.BUTTON -> buttonClarity
     }
 
     /** Whether the optics are still the ones a fresh install had before [OPTICS_VERSION] 2. */
@@ -269,14 +349,25 @@ data class SkinSettings(
                 toolbarClarity = json.unit("toolbarClarity", d.toolbarClarity),
                 popupClarity = json.unit("popupClarity", d.popupClarity),
                 sidebarClarity = json.unit("sidebarClarity", d.sidebarClarity),
+                buttonClarity = json.unit("buttonClarity", d.buttonClarity),
                 popupDim = json.optDouble("popupDim", d.popupDim.toDouble()).toFloat()
                     .takeIf { it.isFinite() }?.coerceIn(POPUP_DIM_RANGE) ?: d.popupDim,
                 toolbarColor = json.optInt("toolbarColor", 0),
                 popupColor = json.optInt("popupColor", 0),
                 sidebarColor = json.optInt("sidebarColor", 0),
+                buttonColor = json.optInt("buttonColor", 0),
                 toolbarDarken = json.unit("toolbarDarken", 0f).coerceIn(DARKEN_RANGE),
                 popupDarken = json.unit("popupDarken", 0f).coerceIn(DARKEN_RANGE),
                 sidebarDarken = json.unit("sidebarDarken", 0f).coerceIn(DARKEN_RANGE),
+                buttonDarken = json.unit("buttonDarken", 0f).coerceIn(DARKEN_RANGE),
+                toolbarBlur = json.optOverride("toolbarBlur", BLUR_RANGE),
+                popupBlur = json.optOverride("popupBlur", BLUR_RANGE),
+                sidebarBlur = json.optOverride("sidebarBlur", BLUR_RANGE),
+                buttonBlur = json.optOverride("buttonBlur", BLUR_RANGE),
+                toolbarFrost = json.optOverride("toolbarFrost", 0f..1f),
+                popupFrost = json.optOverride("popupFrost", 0f..1f),
+                sidebarFrost = json.optOverride("sidebarFrost", 0f..1f),
+                buttonFrost = json.optOverride("buttonFrost", 0f..1f),
             )
             // Saved before the glass took its present look: optics never moved
             // from the old defaults take the new ones; any the reader set are kept,
@@ -336,6 +427,12 @@ data class SkinSettings(
 /** A 0-to-1 value saved under [key], or [default] if it is missing or unreadable. */
 private fun JSONObject.unit(key: String, default: Float): Float =
     optDouble(key, default.toDouble()).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: default
+
+/** An optional per-surface override saved under [key]; negative means follow global. */
+private fun JSONObject.optOverride(key: String, range: ClosedFloatingPointRange<Float>): Float {
+    val v = optDouble(key, -1.0).toFloat()
+    return if (!v.isFinite() || v < 0f) -1f else v.coerceIn(range)
+}
 
 
 /** Kept beside the pens, because both are how the person likes their tools. */

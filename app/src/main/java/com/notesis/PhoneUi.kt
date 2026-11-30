@@ -79,12 +79,10 @@ internal fun PhoneNoteTopBar(
     pageLabel: String,
     canUndo: Boolean,
     canRedo: Boolean,
-    syncOnline: Boolean,
     onBack: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onPages: () -> Unit,
-    onDeviceSync: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -94,6 +92,7 @@ internal fun PhoneNoteTopBar(
             .statusBarsPadding()
             .padding(horizontal = 8.dp, vertical = 6.dp),
         corner = 28.dp,
+        role = ChromeRole.TOOLBAR,
     ) {
         Row(
             Modifier
@@ -128,19 +127,6 @@ internal fun PhoneNoteTopBar(
                 Text(pageLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
             Spacer(Modifier.width(4.dp))
-            Box(Modifier.size(38.dp).clip(CircleShape).clickable(onClick = onDeviceSync), contentAlignment = Alignment.Center) {
-                Icon(Reicons.Category, contentDescription = "Device sync", modifier = Modifier.size(20.dp))
-                if (syncOnline) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF16A34A)),
-                    )
-                }
-            }
             IconButton(onClick = onSettings, modifier = Modifier.size(38.dp)) {
                 AppIcon(AppIcons.settings, "Settings", Modifier.size(20.dp))
             }
@@ -166,7 +152,6 @@ internal fun PhoneNoteBottomDock(
     onLayers: () -> Unit,
     onVoice: () -> Unit,
     onStudio: () -> Unit,
-    onDeviceSync: () -> Unit,
     onAddPage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -246,7 +231,6 @@ internal fun PhoneNoteBottomDock(
                         if (AppExperience.isExpert) {
                             SettingsChoiceChip(selected = false, onClick = { showMoreTray = false; onStudio() }, label = "Studio")
                         }
-                        SettingsChoiceChip(selected = false, onClick = { showMoreTray = false; onDeviceSync() }, label = "Device sync")
                     }
                 }
             }
@@ -346,10 +330,9 @@ private fun PhoneDockButton(
 /** One-thumb bottom navigation bar for the Library screen on phones. */
 @Composable
 internal fun PhoneHomeBottomBar(
-    syncOnline: Boolean,
     onNewNote: () -> Unit,
-    onSharedTodo: () -> Unit,
-    onDeviceSync: () -> Unit,
+    onTemplates: () -> Unit,
+    onSettings: () -> Unit,
     onSearch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -359,22 +342,15 @@ internal fun PhoneHomeBottomBar(
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 10.dp),
         corner = 28.dp,
+        role = ChromeRole.TOOLBAR,
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onSharedTodo) { Text("Shared Todo", maxLines = 1) }
-            TextButton(onClick = onDeviceSync) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (syncOnline) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF16A34A)))
-                        Spacer(Modifier.width(5.dp))
-                    }
-                    Text("Devices", maxLines = 1)
-                }
-            }
+            TextButton(onClick = onTemplates) { Text("Templates", maxLines = 1) }
+            TextButton(onClick = onSettings) { Text("Appearance", maxLines = 1) }
             IconButton(onClick = onSearch) { AppIcon(AppIcons.search, "Search", Modifier.size(20.dp)) }
             Box(
                 Modifier

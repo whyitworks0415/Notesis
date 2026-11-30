@@ -750,14 +750,25 @@ private fun IconsGroup() {
 @Composable
 private fun PanelsGroup(skin: Skin, settings: SkinSettings, onChange: (SkinSettings) -> Unit) {
     val defaults = SkinSettings()
-    SettingsSectionHeader("Panels, menus and the toolbar")
-    // Each kind of chrome on its own, over whatever glass the style draws.
+    SettingsSectionHeader("Glass by window type")
     val solidStyle = if (skin == Skin.MATERIAL) "Material panels are solid" else null
-    ChromeRoleControls(ChromeRole.TOOLBAR, "Toolbar",
-        "The toolbar, its strip of tools and its round buttons.", settings, onChange, solidStyle)
-    ChromeRoleControls(ChromeRole.POPUP, "Popups",
-        "The Functions menu, the pen panel, Tools and the other panels that open from the bar, and a page shown large.",
-        settings, onChange, solidStyle)
+    val roleOrder = listOf(ChromeRole.TOOLBAR, ChromeRole.SIDEBAR, ChromeRole.POPUP, ChromeRole.BUTTON)
+    var selectedRoleIndex by remember { mutableIntStateOf(0) }
+    val activeRole = roleOrder[selectedRoleIndex]
+    LiquidSegmentedControl(
+        segments = listOf("Toolbar", "Sidebar", "Popup", "Button"),
+        selectedIndex = selectedRoleIndex,
+        onSelected = { selectedRoleIndex = it },
+        modifier = Modifier.fillMaxWidth(),
+        useLiquidGlass = false,
+    )
+    val (roleTitle, roleNote) = when (activeRole) {
+        ChromeRole.TOOLBAR -> "Toolbar" to "The toolbar, its strip of tools and top bars."
+        ChromeRole.SIDEBAR -> "Sidebar" to "The settings sidebar, pages panel and layers panel."
+        ChromeRole.POPUP -> "Popup" to "Tool settings popups, the New note menu, dialogs and context menus."
+        ChromeRole.BUTTON -> "Button" to "Floating action buttons, round buttons and quick pills."
+    }
+    ChromeRoleControls(activeRole, roleTitle, roleNote, settings, onChange, solidStyle)
     AppearanceSlider("Dim behind popups", "%.0f%%".format(settings.popupDim * 100), settings.popupDim,
         SkinSettings.POPUP_DIM_RANGE, step = 0.01f, default = defaults.popupDim,
         note = "How much the page darkens behind a tool or pen panel.",
@@ -988,6 +999,19 @@ private fun ChromeRoleControls(
 ) {
     Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = Ui.Space.s))
     SettingsNote(note)
+    val blurRange = if (settings.liquidStyle == LiquidStyle.IOS) IosGlass.BLUR_RANGE else SkinSettings.BLUR_RANGE
+    val blurVal = settings.blurOf(role).coerceIn(blurRange)
+    AppearanceSlider("Blur", "%.1f dp".format(blurVal), blurVal, blurRange, step = 0.5f,
+        default = if (settings.liquidStyle == LiquidStyle.IOS) settings.ios.blur else settings.blur,
+        note = "Blur radius for this surface alone.",
+        disabledReason = disabledReason,
+    ) { onChange(settings.withRole(role, blurOverride = it)) }
+    val frostVal = settings.frostOf(role)
+    AppearanceSlider("Frost", "%.0f%%".format(frostVal * 100), frostVal, 0f..1f, step = 0.01f,
+        default = if (settings.liquidStyle == LiquidStyle.IOS) (settings.ios.frost / IosGlass.FROST_RANGE.endInclusive).coerceIn(0f, 1f) else settings.frost,
+        note = "Frost strength and colour lift for this surface alone.",
+        disabledReason = disabledReason,
+    ) { onChange(settings.withRole(role, frostOverride = it)) }
     val clarity = settings.clarityOf(role)
     AppearanceSlider("Transparency", "%.0f%%".format(clarity * 100), clarity, 0f..1f, step = 0.01f, default = 1f,
         note = "100% is the glass as the style draws it; lower lays the colour below over it, 0% solid.",

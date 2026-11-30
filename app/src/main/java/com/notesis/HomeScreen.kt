@@ -77,6 +77,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
@@ -303,13 +304,9 @@ internal fun HomeScreen(
     var results by remember { mutableStateOf<List<NoteMeta>?>(null) }
     var pageHits by remember { mutableStateOf<Map<String, List<PageHit>>>(emptyMap()) }
     var showTrash by remember { mutableStateOf(false) }
-    var deviceSyncTab by remember { mutableStateOf<Int?>(null) }
     val homeScreenConfig = LocalConfiguration.current
     val isPhone = isPhoneLayout(homeScreenConfig.screenWidthDp, homeScreenConfig.screenHeightDp)
-    LaunchedEffect(Unit) {
-        DeviceSyncHub.init(context)
-        AppExperience.init(context)
-    }
+    LaunchedEffect(Unit) { AppExperience.init(context) }
     var sortMenu by remember { mutableStateOf(false) }
     var tagFilter by remember { mutableStateOf<String?>(null) }
     var showHelp by remember { mutableStateOf(false) }
@@ -802,6 +799,7 @@ internal fun HomeScreen(
     val searchFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     // Opened again by hand while the list is scrolled; each round button its own.
     var iconsOpen by remember { mutableStateOf(false) }
+    var dialOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
     val gridState = libraryGrid
@@ -878,12 +876,13 @@ internal fun HomeScreen(
         if (scrolledPast) 1f else 0f, unfoldSpec, label = "homeFold")
     LaunchedEffect(scrolledPast) { if (!scrolledPast) { iconsOpen = false; searchOpen = false } }
     val homeFocus = androidx.compose.ui.platform.LocalFocusManager.current
-    // Opened by hand while scrolled, either part folds back in as soon as the list moves again.
+    // Opened by hand while scrolled, any expanded header or + menu folds back in as soon as the list moves again.
     LaunchedEffect(gridState) {
         snapshotFlow { gridState.isScrollInProgress }.collect { moving ->
-            if (moving && (iconsOpen || searchOpen || searchFocused)) {
+            if (moving && (iconsOpen || searchOpen || searchFocused || dialOpen)) {
                 iconsOpen = false
                 searchOpen = false
+                dialOpen = false
                 if (searchFocused) homeFocus.clearFocus()
             }
         }
@@ -1086,16 +1085,6 @@ internal fun HomeScreen(
                                             onClick = { homeMore = false; onSettings() },
                                         )
                                         GlassMenuItem(
-                                            text = { Text("Device sync") },
-                                            leadingIcon = { Icon(Reicons.Category, contentDescription = null) },
-                                            onClick = { homeMore = false; deviceSyncTab = 0 },
-                                        )
-                                        GlassMenuItem(
-                                            text = { Text("Shared Todo") },
-                                            leadingIcon = { Icon(Reicons.CheckBox, contentDescription = null) },
-                                            onClick = { homeMore = false; deviceSyncTab = 1 },
-                                        )
-                                        GlassMenuItem(
                                             text = { Text("Unified search") },
                                             leadingIcon = { Icon(AppIcons.search, contentDescription = null) },
                                             onClick = { homeMore = false; libraryHubTab = LibraryHubTab.SEARCH },
@@ -1225,37 +1214,40 @@ internal fun HomeScreen(
         },
         floatingActionButton = {
             // Out of the way of the selection's own bar while selecting.
-            if (!selectionMode) Column(horizontalAlignment = Alignment.End) {
-                BackupButton(
-                    onBackupAll = { saveAllArchive.launch("Notesis-backup") },
-                    onRestore = { openArchive.launch(arrayOf("*/*")) },
-                    onSaveSettings = { saveSettings.launch("Notesis-settings.json") },
-                    onLoadSettings = { openSettings.launch(arrayOf("*/*")) },
-                    onAutoBackup = { autoBackupOpen = true },
-                )
-                Spacer(Modifier.height(12.dp))
-                // Everything that makes a note, folded into the one button.
-                Box(Modifier.coachTarget(coachTargets, CoachTarget.NEW_NOTE)
-                    .onGloballyPositioned { if (it.isAttached) newNoteButton[0] = it.boundsInRoot() }) {
-                NewNoteDial(
-                    listOf(
-                        DialOption("New note from web page", Reicons.Language) { askingUrl = true },
-                        DialOption("New note from images", Reicons.AddPhotoAlternate) {
-                            pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        DialOption("Import Markdown", Reicons.Description) {
-                            importMarkdown.launch(arrayOf("text/markdown", "text/plain", "application/octet-stream"))
-                        },
-                        DialOption("Open document · Drive · OneDrive", Reicons.FolderOpen) {
-                            openDocument.launch(SUPPORTED_DOCUMENT_MIME_TYPES)
-                        },
-                        DialOption("Import PDF", Reicons.PictureAsPdf) {
-                            pickPdf.launch(arrayOf("application/pdf"))
-                        },
-                        DialOption("Markdown folder (vault)", Reicons.FolderOpen) { onOpenVault() },
-                        DialOption("New note", Reicons.Edit) { naming = true },
-                    ),
-                )
+            if (!selectionMode) {
+                Box(
+                    Modifier
+                        .coachTarget(coachTargets, CoachTarget.NEW_NOTE)
+                        .onGloballyPositioned { if (it.isAttached) newNoteButton[0] = it.boundsInRoot() },
+                ) {
+                    NewNoteDial(
+                        open = dialOpen,
+                        onOpenChange = { dialOpen = it },
+                        options = listOf(
+                            DialOption("New note", Reicons.Edit) { naming = true },
+                            DialOption("New note from images", Reicons.AddPhotoAlternate) {
+                                pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            DialOption("Import PDF", Reicons.PictureAsPdf) {
+                                pickPdf.launch(arrayOf("application/pdf"))
+                            },
+                            DialOption("Import Markdown", Reicons.Description) {
+                                importMarkdown.launch(arrayOf("text/markdown", "text/plain", "application/octet-stream"))
+                            },
+                            DialOption("New note from web page", Reicons.Language) { askingUrl = true },
+                            DialOption("Open document · Drive · OneDrive", Reicons.FolderOpen) {
+                                openDocument.launch(SUPPORTED_DOCUMENT_MIME_TYPES)
+                            },
+                            DialOption("Markdown folder (vault)", Reicons.FolderOpen) { onOpenVault() },
+                        ),
+                        backupOptions = listOf(
+                            DialOption("Back up all notes", Reicons.Archive) { saveAllArchive.launch("Notesis-backup") },
+                            DialOption("Automatic backup…", Reicons.Archive) { autoBackupOpen = true },
+                            DialOption("Restore from backup", Reicons.Restore) { openArchive.launch(arrayOf("*/*")) },
+                            DialOption("Save settings", Reicons.Tune) { saveSettings.launch("Notesis-settings.json") },
+                            DialOption("Load settings", Reicons.Restore) { openSettings.launch(arrayOf("*/*")) },
+                        ),
+                    )
                 }
             }
         },
@@ -1267,13 +1259,13 @@ internal fun HomeScreen(
                 .fillMaxSize()
                 // A layer of its own, so a redraw of the bars over it is not a redraw of the list.
                 .graphicsLayer()
-                .recordBackdrop(homeBackdrop, paused = { gridState.isScrollInProgress || ChromeMotion.busy })
+                .recordBackdrop(homeBackdrop, paused = { ChromeMotion.busy })
                 .onGloballyPositioned { homeLayerOrigin = it.positionOnScreen() }
                 .then(
                     if (homeLiquid != null) {
-                        // Not while the list scrolls: the whole library recorded every frame of a
-                        // fling, for the glass at the top to blur, was what made it stutter.
-                        Modifier.captureLiquidGlassBackdrop(homeLiquid, paused = { gridState.isScrollInProgress || ChromeMotion.busy })
+                        // Keep live reflections aligned with scrolling cards; cadence pacing inside
+                        // captureLiquidGlassBackdrop keeps GPU load cool without freezing the glass.
+                        Modifier.captureLiquidGlassBackdrop(homeLiquid, paused = { ChromeMotion.busy })
                     } else Modifier,
                 ),
         ) {
@@ -1760,10 +1752,9 @@ internal fun HomeScreen(
     if (!selectionMode) {
         if (isPhone) {
             PhoneHomeBottomBar(
-                syncOnline = DeviceSyncHub.mode != TransportMode.OFFLINE,
                 onNewNote = { naming = true },
-                onSharedTodo = { deviceSyncTab = 1 },
-                onDeviceSync = { deviceSyncTab = 0 },
+                onTemplates = { libraryHubTab = LibraryHubTab.TEMPLATES },
+                onSettings = onSettings,
                 onSearch = { libraryHubTab = LibraryHubTab.SEARCH },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -1776,12 +1767,6 @@ internal fun HomeScreen(
                     .padding(bottom = Ui.Space.l),
             )
         }
-    }
-    deviceSyncTab?.let { tab ->
-        DeviceSyncSheet(
-            initialTab = tab,
-            onDismiss = { deviceSyncTab = null },
-        )
     }
     ClockOverlay()
     when (onboarding) {
@@ -2559,6 +2544,7 @@ internal fun FolderDialog(
  * the toolbar does.
  */
 @Composable
+/** iOS-style circular Liquid Glass action button using ChromeRole.BUTTON. */
 internal fun GlassFab(
     onClick: () -> Unit,
     icon: ImageVector,
@@ -2567,58 +2553,146 @@ internal fun GlassFab(
     small: Boolean = false,
     iconRotation: Float = 0f,
 ) {
-    val side = if (small) 40.dp else 56.dp
-    val iconModifier = Modifier.graphicsLayer { rotationZ = iconRotation }
-    if (small) {
-        SmallFloatingActionButton(onClick = onClick, modifier = modifier) {
-            AppIcon(icon, contentDescription = contentDescription, modifier = iconModifier)
-        }
-    } else {
-        FloatingActionButton(onClick = onClick, modifier = modifier) {
-            AppIcon(icon, contentDescription = contentDescription, modifier = iconModifier)
-        }
+    val side = if (small) 42.dp else 56.dp
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        if (pressed) 0.92f else 1f,
+        Ui.Motion.spring(0.65f),
+        label = "iosFabScale",
+    )
+    Box(
+        modifier = modifier
+            .size(side)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .skinMaterial(CircleShape, panel = false, role = ChromeRole.BUTTON)
+            .clickable(interactionSource = interaction, indication = null, onClickLabel = contentDescription, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        AppIcon(
+            icon,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(if (small) 20.dp else 26.dp).graphicsLayer { rotationZ = iconRotation },
+        )
     }
 }
 
 internal class DialOption(val label: String, val icon: ImageVector, val onClick: () -> Unit)
 
 /**
- * One button for every way to start a note. Tapped, the choices rise out of
- * it one after another, each with its name beside it; the plus turns into a
- * cross that folds them away again.
+ * iOS-style floating Liquid Glass action button & expandable context menu.
+ * Tapping '+' pops up a grouped iOS glass menu (with expandable Backup & restore
+ * inside it); scrolling the library screen closes it automatically.
  */
 @Composable
-internal fun NewNoteDial(options: List<DialOption>) {
-    var open by remember { mutableStateOf(false) }
-    androidx.activity.compose.BackHandler(enabled = open) { open = false }
-    val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 45f else 0f,
-        Ui.Motion.spring(0.6f), label = "dialTurn")
-    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Ui.Space.m)) {
-        options.forEachIndexed { index, option ->
-            // The nearest choice comes first and leaves last.
-            val fromButton = options.lastIndex - index
-            androidx.compose.animation.AnimatedVisibility(
-                visible = open,
-                enter = androidx.compose.animation.fadeIn(Ui.Motion.tween(delayMillis = fromButton * DIAL_STAGGER_MS)) +
-                    androidx.compose.animation.slideInVertically(Ui.Motion.tween(delayMillis = fromButton * DIAL_STAGGER_MS)) { it / 2 } +
-                    androidx.compose.animation.scaleIn(Ui.Motion.tween(delayMillis = fromButton * DIAL_STAGGER_MS), initialScale = 0.7f),
-                exit = androidx.compose.animation.fadeOut(Ui.Motion.tween(delayMillis = index * DIAL_STAGGER_MS / 2)) +
-                    androidx.compose.animation.slideOutVertically(Ui.Motion.tween(delayMillis = index * DIAL_STAGGER_MS / 2)) { it / 2 } +
-                    androidx.compose.animation.scaleOut(Ui.Motion.tween(delayMillis = index * DIAL_STAGGER_MS / 2), targetScale = 0.7f),
+internal fun NewNoteDial(
+    open: Boolean,
+    onOpenChange: (Boolean) -> Unit,
+    options: List<DialOption>,
+    backupOptions: List<DialOption> = emptyList(),
+) {
+    var backupExpanded by remember(open) { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = open) { onOpenChange(false) }
+    val turn by androidx.compose.animation.core.animateFloatAsState(
+        if (open) 45f else 0f,
+        Ui.Motion.spring(0.6f),
+        label = "dialTurn",
+    )
+    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = open,
+            enter = androidx.compose.animation.fadeIn(Ui.Motion.tween(140)) +
+                androidx.compose.animation.scaleIn(
+                    Ui.Motion.spring(0.75f),
+                    initialScale = 0.82f,
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.92f, 1f),
+                ),
+            exit = androidx.compose.animation.fadeOut(Ui.Motion.tween(110)) +
+                androidx.compose.animation.scaleOut(
+                    Ui.Motion.tween(110),
+                    targetScale = 0.86f,
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.92f, 1f),
+                ),
+        ) {
+            SkinSurface(
+                modifier = Modifier.widthIn(min = 236.dp, max = 280.dp),
+                corner = 22.dp,
+                role = ChromeRole.POPUP,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Ui.Space.m)) {
-                    SkinSurface(corner = Ui.Corner.chip) {
-                        Text(option.label, style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.clickable { open = false; option.onClick() }
-                                .padding(horizontal = Ui.Space.m, vertical = Ui.Space.s))
+                Column(Modifier.padding(vertical = 6.dp)) {
+                    options.forEachIndexed { index, option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenChange(false); option.onClick() }
+                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                option.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (index == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            AppIcon(
+                                option.icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        if (index < options.lastIndex) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        }
                     }
-                    GlassFab(onClick = { open = false; option.onClick() }, icon = option.icon,
-                        contentDescription = option.label, small = true, modifier = Modifier.padding(end = 8.dp))
+                    if (backupOptions.isNotEmpty()) {
+                        HorizontalDivider(
+                            thickness = 4.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { backupExpanded = !backupExpanded }
+                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Backup & restore",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            AppIcon(Reicons.Archive, contentDescription = null, modifier = Modifier.size(19.dp))
+                        }
+                        androidx.compose.animation.AnimatedVisibility(visible = backupExpanded) {
+                            Column {
+                                backupOptions.forEach { b ->
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onOpenChange(false); b.onClick() }
+                                            .padding(start = 24.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            b.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        AppIcon(b.icon, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
         GlassFab(
-            onClick = { open = !open },
+            onClick = { onOpenChange(!open) },
             icon = Reicons.Add,
             contentDescription = if (open) "Close" else "New note · Import",
             iconRotation = turn,
