@@ -4,3 +4,21 @@
 # path, and almost all of it runs in the first minutes of use.
 HSPLcom/notesis/**->**(**)**
 Lcom/notesis/**;
+# Ink wet/dry rendering, front-buffer graphics, backdrop and Compose hot paths
+# so speed-profile AOT-compiles pen/UI/RenderThread instead of running nterp.
+HSPLandroidx/ink/**->**(**)**
+Landroidx/ink/**;
+HSPLandroidx/graphics/**->**(**)**
+Landroidx/graphics/**;
+HSPLcom/kyant/backdrop/**->**(**)**
+Lcom/kyant/backdrop/**;
+HSPLandroidx/compose/runtime/**->**(**)**
+HSPLandroidx/compose/ui/graphics/**->**(**)**
+HSPLandroidx/compose/ui/node/**->**(**)**
+HSPLandroidx/compose/ui/platform/**->**(**)**
+HSPLandroidx/compose/ui/input/**->**(**)**
+HSPLandroidx/compose/ui/draw/**->**(**)**
+HSPLandroidx/compose/ui/layout/**->**(**)**
+HSPLandroidx/compose/foundation/layout/**->**(**)**
+HSPLandroidx/compose/foundation/gestures/**->**(**)**
+HSPLandroidx/compose/foundation/lazy/**->**(**)**

@@ -37,4 +37,13 @@ class PopupGrowthTest {
         assertTrue(growth.isShut())
         assertEquals(0, ChromeMotion.moving)
     }
+
+    @Test fun `iOS popup motion opens and closes with snappy Apple spring`() = runBlocking {
+        val growth = PopupGrowth(shown = false).apply { iosMotion = true }
+        growth.open(animate = false)
+        assertEquals(1f, growth.width.value, 0f)
+        assertEquals(1f, growth.height.value, 0f)
+        growth.close(animate = false)
+        assertTrue(growth.isShut())
+    }
 }

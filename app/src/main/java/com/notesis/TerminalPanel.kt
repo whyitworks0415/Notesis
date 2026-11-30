@@ -95,6 +95,8 @@ internal object TerminalSession {
     var running by mutableStateOf(false)
     /** Answers shown as the JSON an agent gets, rather than as text. */
     var asJson by mutableStateOf(false)
+    /** Active note/page/selection context expanded for `@current`, `@page`, `@selection`. */
+    @Volatile var contextVars: TerminalContextVars = TerminalContextVars()
     private var historyRead = false
 
     /** The lines run before this start of the app, read once; kept in the app's own settings, not in the notes. */
@@ -211,10 +213,44 @@ private fun TerminalPanel(store: NoteStore) {
             }
             null -> Unit
         }
+        val macroStore = TerminalMacroStore(java.io.File(context.filesDir, "terminal-macros.json"))
+        if (lines.size == 1) {
+            val trimmed = lines[0].trim()
+            if (trimmed == "table") {
+                session.print(TerminalEnhancements.formatNotesTable(store.list()), TerminalTone.OUTPUT)
+                return
+            }
+            if (trimmed.startsWith("macro ")) {
+                val mWords = commandWords(trimmed).orEmpty()
+                when (mWords.getOrNull(1)) {
+                    "list" -> {
+                        val all = macroStore.list()
+                        session.print(if (all.isEmpty()) "No macros saved." else all.entries.joinToString("\n") { "${it.key} = ${it.value}" }, TerminalTone.OUTPUT)
+                    }
+                    "rm" -> {
+                        val name = mWords.getOrNull(2).orEmpty()
+                        session.print(if (macroStore.remove(name)) "Removed macro $name" else "Macro not found: $name", TerminalTone.HINT)
+                    }
+                    "save" -> {
+                        val name = mWords.getOrNull(2).orEmpty()
+                        val body = mWords.drop(3).joinToString(" ")
+                        if (name.isNotBlank() && body.isNotBlank()) {
+                            macroStore.define(name, body)
+                            session.print("Saved macro $name", TerminalTone.HINT)
+                        } else session.print("Usage: macro save NAME COMMAND...", TerminalTone.ERROR)
+                    }
+                    else -> session.print("Usage: macro list | macro save NAME COMMAND... | macro rm NAME", TerminalTone.HINT)
+                }
+                return
+            }
+        }
+        val expandedLines = lines.map { raw ->
+            TerminalEnhancements.expandContextVars(macroStore.expand(raw), session.contextVars)
+        }
         session.running = true
         scope.launch {
             val answer = withContext(Dispatchers.IO) {
-                runCatching { session.commands(context).runAll(lines) }
+                runCatching { session.commands(context).runAll(expandedLines) }
                     .getOrElse { "{\"ok\":false,\"error\":${org.json.JSONObject.quote(it.message ?: it.javaClass.simpleName)}}" }
             }
             for (out in terminalOutput(answer, session.asJson)) session.print(clipLines(out.text, 400), out.tone)

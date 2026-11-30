@@ -30,9 +30,21 @@ import androidx.compose.ui.unit.dp
  * drawn straight, and a layer with one is drawn offscreen first. One axis at
  * a time where only one moves, which is one pass, not two.
  */
+private val blurEffectCache = object : LinkedHashMap<Long, BlurEffect>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, BlurEffect>?) = size > 32
+}
+
 internal fun motionBlurEffect(part: BlurPart, vx: Float, vy: Float, maxPx: Float): RenderEffect? {
     val (bx, by) = motionBlurRadii(part, vx, vy, maxPx) ?: return null
-    return BlurEffect(bx, by, TileMode.Decal)
+    // Quantize to 0.5 px steps so animations reuse RenderEffects instead of allocating every frame.
+    val kx = (bx * 2f).toInt()
+    val ky = (by * 2f).toInt()
+    val key = (kx.toLong() shl 32) or (ky.toLong() and 0xFFFFFFFFL)
+    return synchronized(blurEffectCache) {
+        blurEffectCache.getOrPut(key) {
+            BlurEffect((kx / 2f).coerceAtLeast(0.01f), (ky / 2f).coerceAtLeast(0.01f), TileMode.Decal)
+        }
+    }
 }
 
 /** The two radii [motionBlurEffect] would blur by, or null for none. */

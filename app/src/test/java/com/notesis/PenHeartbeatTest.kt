@@ -17,4 +17,10 @@ class PenHeartbeatTest {
         assertTrue(autoInkStreak(blurOn = true, displayHz = 60f))
         assertFalse(autoInkStreak(blurOn = true, displayHz = 120f))
     }
+
+    @Test fun `the View-based soft prediction cap only draws at 60 Hz`() {
+        assertTrue(softPredictionHeadAllowed(60f))
+        assertFalse(softPredictionHeadAllowed(90f))
+        assertFalse(softPredictionHeadAllowed(120f))
+    }
 }

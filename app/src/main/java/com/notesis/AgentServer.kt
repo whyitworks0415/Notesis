@@ -59,10 +59,12 @@ internal fun isAllowedHost(header: String?): Boolean {
     return IPV4.matches(name) && name.split('.').all { it.toInt() in 0..255 }
 }
 
+private val ORIGIN_REGEX = Regex("^https?://([^/]+)$", RegexOption.IGNORE_CASE)
+
 /** A browser sends Origin; a program does not. One from a page served on this device is let through, any other is not. */
 internal fun isAllowedOrigin(origin: String?): Boolean {
     if (origin == null) return true
-    val host = Regex("^https?://([^/]+)$", RegexOption.IGNORE_CASE).find(origin.trim())?.groupValues?.get(1) ?: return false
+    val host = ORIGIN_REGEX.find(origin.trim())?.groupValues?.get(1) ?: return false
     val name = if (host.startsWith("[")) host.substringBefore(']').drop(1) else host.substringBefore(':')
     return name.equals("localhost", ignoreCase = true) || name == "127.0.0.1" || name == "::1"
 }
@@ -81,7 +83,7 @@ internal fun sameToken(a: String, b: String): Boolean =
 /** The most a request may carry. */
 internal const val AGENT_MAX_BODY = 1 shl 20
 private const val MAX_HEADER_BYTES = 16 * 1024
-private const val CONNECTION_THREADS = 8
+private const val CONNECTION_THREADS = 12
 private const val READ_TIMEOUT_MS = 15_000
 private const val REQUEST_SECONDS = 30L
 
@@ -169,10 +171,16 @@ internal class AgentServer(
     private fun drain(client: Socket) {
         runCatching {
             client.shutdownOutput()
-            client.soTimeout = 200
+            // Read until peer FIN (returns -1 immediately for well-behaved clients)
+            // capped at 50 ms so slow/broken peers cannot tie up worker threads.
+            client.soTimeout = 50
             val sink = ByteArray(4096)
             var left = 64 * 1024
-            while (left > 0) { val n = client.getInputStream().read(sink); if (n < 0) break; left -= n }
+            while (left > 0) {
+                val n = client.getInputStream().read(sink)
+                if (n < 0) break
+                left -= n
+            }
         }
     }
 
@@ -213,9 +221,11 @@ internal class AgentServer(
     private fun readHead(input: InputStream, deadline: Long): Request? {
         var total = 0
         fun line(): String? {
-            val out = ByteArrayOutputStream()
+            val out = ByteArrayOutputStream(128)
             while (true) {
-                if (System.nanoTime() > deadline) throw SocketTimeoutException("Too slow")
+                // Only check nanoTime when the buffer is empty (about to block on the socket),
+                // cutting per-byte syscalls while still rejecting single-line slowloris trickling.
+                if (input.available() == 0 && System.nanoTime() > deadline) throw SocketTimeoutException("Too slow")
                 val b = input.read()
                 if (b < 0) return if (out.size() == 0) null else String(out.toByteArray(), Charsets.ISO_8859_1)
                 if (++total > MAX_HEADER_BYTES) return null

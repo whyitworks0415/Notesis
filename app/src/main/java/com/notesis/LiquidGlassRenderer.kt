@@ -11,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -84,8 +85,18 @@ internal fun roundRectPath(size: Size, radius: Float): Path {
 }
 
 internal class LiquidGlassShape(internal val radius: Dp) : Shape {
-    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline =
-        Outline.Generic(liquidGlassPath(size, with(density) { radius.toPx() }))
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val r = with(density) { radius.toPx() }.coerceIn(0f, minOf(size.width, size.height) / 2f)
+        if (squircleUsesRoundedOutline(r, size.width, size.height)) {
+            return Outline.Rounded(
+                androidx.compose.ui.geometry.RoundRect(
+                    0f, 0f, size.width, size.height,
+                    androidx.compose.ui.geometry.CornerRadius(r, r),
+                ),
+            )
+        }
+        return Outline.Generic(liquidGlassPath(size, r))
+    }
 }
 
 internal data class LiquidGlassLensFrame(
@@ -248,41 +259,63 @@ internal fun Modifier.liquidGlassSurface(
     val reflectionLevel = settings.reflection.coerceIn(0f, 1f)
     val shine = reflectionLevel / SkinSettings.LEGACY_REFLECTION
     // Round the glass, never under it (see [glassShadow]), and only where shadows are on.
-    var result = if (settings.shadows) this.glassShadow(shape, elevation, dark) else this
+    var result = if (useBlur) this.trackGlassChromeBounds() else this
+    if (settings.shadows) result = result.glassShadow(shape, elevation, dark)
     result = if (useBlur) result.drawBackdrop(backdrop!!, shape = { shape }, effects = {
         blur(labBlurDp(sigma, LabPerformance.efficientNow) * density)
         if (dark) colorFilter(dimFilter)
     }, highlight = null, shadow = null, onDrawSurface = { drawRect(tint) })
     else result.background(tint, shape)
-    if (rim) result = result.drawWithContent {
-        drawContent()
-        fun edge(insetDp: Float, widthDp: Float, brush: Brush) {
-            val inset = insetDp * density
-            if (size.width <= inset * 2 || size.height <= inset * 2) return
-            val outline = shape.createOutline(Size(size.width - inset * 2, size.height - inset * 2), layoutDirection, this)
-            withTransform({ translate(inset, inset) }) {
-                when (outline) {
-                    is Outline.Generic -> drawPath(outline.path, brush, style = Stroke(widthDp * density))
-                    is Outline.Rounded -> drawRoundRect(brush, cornerRadius = androidx.compose.ui.geometry.CornerRadius(outline.roundRect.topLeftCornerRadius.x), style = Stroke(widthDp * density))
-                    is Outline.Rectangle -> drawRect(brush, style = Stroke(widthDp * density))
+    if (rim) result = result.drawWithCache {
+        val contactInset = 0.25f * density
+        val contactStroke = Stroke(0.5f * density)
+        val contactOutline = if (size.width > contactInset * 2 && size.height > contactInset * 2) {
+            shape.createOutline(Size(size.width - contactInset * 2, size.height - contactInset * 2), layoutDirection, this)
+        } else null
+        val contactBrush = androidx.compose.ui.graphics.SolidColor(Color.Black.copy(alpha = if (useBlur) 0.10f else 0.22f))
+        val litInset = 0.8f * density
+        val litStroke = Stroke((0.6f + 0.6f * reflectionLevel) * density)
+        val litOutline = if (useBlur && shine > 0f && size.width > litInset * 2 && size.height > litInset * 2) {
+            shape.createOutline(Size(size.width - litInset * 2, size.height - litInset * 2), layoutDirection, this)
+        } else null
+        val litBrush = if (litOutline != null) glassRimBrush((0.40f * shine).coerceIn(0f, 1f), dark = dark) else null
+        val sheenOutline = if (useBlur && shine > 0f && reflectionLevel > LEGACY_SHEEN_FROM) {
+            shape.createOutline(size, layoutDirection, this)
+        } else null
+        val sheenBrush = if (sheenOutline != null) {
+            val whiteTop = Color.White.copy(alpha = (0.05f * shine).coerceAtMost(0.7f))
+            Brush.verticalGradient(0f to whiteTop, 0.35f to Color.Transparent, 1f to Color.Transparent)
+        } else null
+        onDrawWithContent {
+            drawContent()
+            if (contactOutline != null) {
+                withTransform({ translate(contactInset, contactInset) }) {
+                    when (contactOutline) {
+                        is Outline.Generic -> drawPath(contactOutline.path, contactBrush, style = contactStroke)
+                        is Outline.Rounded -> drawRoundRect(contactBrush,
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(contactOutline.roundRect.topLeftCornerRadius.x),
+                            style = contactStroke)
+                        is Outline.Rectangle -> drawRect(contactBrush, style = contactStroke)
+                    }
                 }
             }
-        }
-        edge(0.25f, 0.5f, androidx.compose.ui.graphics.SolidColor(Color.Black.copy(alpha = if (useBlur) 0.10f else 0.22f)))
-        if (useBlur && shine > 0f) {
-            fun white(a: Float) = Color.White.copy(alpha = (a * shine).coerceAtMost(0.7f))
-            // The lit rim, as iOS draws its glass: light caught at the top-left
-            // corner and again, softer, at the bottom-right, the sides between
-            // nearly clear - not one even line of white all the way round.
-            edge(0.8f, 0.6f + 0.6f * reflectionLevel, glassRimBrush((0.40f * shine).coerceIn(0f, 1f), dark = dark))
-            // Light caught across the top of the glass, fading down into it.
-            if (reflectionLevel > LEGACY_SHEEN_FROM) {
-                val sheen = Brush.verticalGradient(0f to white(0.05f), 0.35f to Color.Transparent, 1f to Color.Transparent)
-                when (val outline = shape.createOutline(size, layoutDirection, this)) {
-                    is Outline.Generic -> drawPath(outline.path, sheen)
-                    is Outline.Rounded -> drawRoundRect(sheen,
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(outline.roundRect.topLeftCornerRadius.x))
-                    is Outline.Rectangle -> drawRect(sheen)
+            if (litOutline != null && litBrush != null) {
+                withTransform({ translate(litInset, litInset) }) {
+                    when (litOutline) {
+                        is Outline.Generic -> drawPath(litOutline.path, litBrush, style = litStroke)
+                        is Outline.Rounded -> drawRoundRect(litBrush,
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(litOutline.roundRect.topLeftCornerRadius.x),
+                            style = litStroke)
+                        is Outline.Rectangle -> drawRect(litBrush, style = litStroke)
+                    }
+                }
+            }
+            if (sheenOutline != null && sheenBrush != null) {
+                when (sheenOutline) {
+                    is Outline.Generic -> drawPath(sheenOutline.path, sheenBrush)
+                    is Outline.Rounded -> drawRoundRect(sheenBrush,
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(sheenOutline.roundRect.topLeftCornerRadius.x))
+                    is Outline.Rectangle -> drawRect(sheenBrush)
                 }
             }
         }

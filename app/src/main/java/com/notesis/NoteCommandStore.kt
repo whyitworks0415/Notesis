@@ -45,6 +45,16 @@ internal class NoteStoreWorkspace(
 
     private val inkTouched = HashMap<String, MutableSet<String>>()
     private val inkUnknown = HashSet<String>()
+    private var batchPdfs: HashMap<String, PDDocument>? = null
+
+    override fun beginBatch() {
+        batchPdfs = HashMap()
+    }
+
+    override fun endBatch() {
+        batchPdfs?.values?.forEach { runCatching { it.close() } }
+        batchPdfs = null
+    }
     // A note closed a moment ago may still be on its way to disk; what is read is what it was left as.
     override fun load(id: String): Document { fresh(id); return store.load(id) }
 
@@ -69,10 +79,12 @@ internal class NoteStoreWorkspace(
     override fun inkCount(id: String, page: Page): Int = if (page.loaded) page.allStrokes.size else page.savedStrokeCount
 
     override fun textBox(id: String, content: TextBoxContent): PageImage? {
+        val metrics = measureTextBox(content, TEXT_BOX_SCALE)
         val bitmap = renderTextBox(content)
         return try {
-            // Text boxes are drawn at twice their page size; see renderTextBox.
-            store.addImage(id, bitmap)?.let { PageImage(it.first, 0f, 0f, bitmap.width / 2f, bitmap.height / 2f, content) }
+            // Use the exact measured page dimensions rather than the stored PNG's
+            // possibly downsampled pixel bounds so screen layout and storage agree.
+            store.addImage(id, bitmap)?.let { PageImage(it.first, 0f, 0f, metrics.pageWidth, metrics.pageHeight, content) }
         } finally {
             bitmap.recycle()
         }
@@ -198,16 +210,19 @@ internal class NoteStoreWorkspace(
      * tablets the search text of a PDF page is empty and this is where it comes from.
      */
     override fun pdfText(id: String, pages: List<Page>): List<String?> {
-        var document: PDDocument? = null
+        var localDoc: PDDocument? = null
+        val cache = batchPdfs
         try {
             return pages.map { page ->
                 if (page.pdfPageIndex < 0) return@map null
                 val file = File(store.noteDir(id), "pages/${page.id}.txt")
                 file.takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }?.takeIf { it.isNotBlank() }?.let { return@map it }
-                val pdf = document ?: run {
+                val pdf = cache?.get(id) ?: localDoc ?: run {
                     val source = store.pdfFile(id).takeIf { it.isFile } ?: return@map null
                     PDFBoxResourceLoader.init(context)
-                    PDDocument.load(source, MemoryUsageSetting.setupTempFileOnly().setTempDir(context.cacheDir)).also { document = it }
+                    PDDocument.load(source, MemoryUsageSetting.setupTempFileOnly().setTempDir(context.cacheDir)).also {
+                        if (cache != null) cache[id] = it else localDoc = it
+                    }
                 }
                 if (page.pdfPageIndex >= pdf.numberOfPages) return@map null
                 val text = runCatching {
@@ -219,7 +234,7 @@ internal class NoteStoreWorkspace(
         } catch (error: Exception) {
             throw CommandError("The PDF could not be read: ${error.message ?: error.javaClass.simpleName}")
         } finally {
-            runCatching { document?.close() }
+            runCatching { localDoc?.close() }
         }
     }
 

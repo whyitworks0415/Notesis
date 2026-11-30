@@ -40,19 +40,50 @@ internal data class SmartFolder(
     val kind: NoteKind? = null,
     /** 0 for no such rule; otherwise 1 to [RecentlyOpened.KEEP]. */
     val recentlyOpened: Int = 0,
+    /** Optional multi-tag rule in addition to [tag]. */
+    val tags: List<String> = emptyList(),
+    /** When true, every tag in [tags] must match; when false, any tag in [tags] matches. */
+    val matchAllTags: Boolean = true,
+    /** Optional folder subtree prefix (e.g. "Work/Construction"). */
+    val folderPrefix: String? = null,
+    /** Optional title/content keyword filter. */
+    val query: String? = null,
 ) {
     /** [opened] is the notes' ids, the one opened last first. */
-    fun matches(note: NoteMeta, now: Long, opened: List<String> = emptyList()): Boolean =
-        (tag == null || tag in note.tags) &&
+    fun matches(
+        note: NoteMeta,
+        now: Long,
+        opened: List<String> = emptyList(),
+        contentText: String? = null,
+    ): Boolean {
+        val multiTagOk = when {
+            tags.isEmpty() -> true
+            matchAllTags -> tags.all { it in note.tags }
+            else -> tags.any { it in note.tags }
+        }
+        val folderOk = folderPrefix.isNullOrBlank() || isInFolder(note.folder, folderPrefix)
+        val queryOk = query.isNullOrBlank() ||
+            note.title.contains(query, ignoreCase = true) ||
+            note.tags.any { it.contains(query, ignoreCase = true) } ||
+            (contentText != null && contentText.contains(query, ignoreCase = true))
+        return (tag == null || tag in note.tags) &&
+            multiTagOk &&
+            folderOk &&
+            queryOk &&
             (hours <= 0 || now - note.modified <= hours * HOUR_MS) &&
             (!favoritesOnly || note.favorite) &&
             (kind == null || note.kind == kind) &&
             (recentlyOpened <= 0 || note.id in opened.take(recentlyOpened))
+    }
 
     fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("hours", hours)
         .put("favorites", favoritesOnly).put("opened", recentlyOpened).apply {
             tag?.let { put("tag", it) }
             kind?.let { put("kind", it.name) }
+            if (tags.isNotEmpty()) put("tags", JSONArray(tags))
+            if (!matchAllTags) put("matchAllTags", false)
+            folderPrefix?.takeIf { it.isNotBlank() }?.let { put("folderPrefix", it) }
+            query?.takeIf { it.isNotBlank() }?.let { put("query", it) }
         }
 
     companion object {
@@ -69,6 +100,9 @@ internal data class SmartFolder(
             if (hours < 24) countNoun(hours, "hour") else countNoun(hours / 24, "day")
 
         fun fromJson(json: JSONObject): SmartFolder? = runCatching {
+            val extraTags = json.optJSONArray("tags")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+            }.orEmpty()
             SmartFolder(
                 id = json.getString("id"),
                 name = json.getString("name"),
@@ -78,6 +112,10 @@ internal data class SmartFolder(
                 favoritesOnly = json.optBoolean("favorites"),
                 kind = json.optString("kind").takeIf { it.isNotBlank() }?.let { runCatching { NoteKind.valueOf(it) }.getOrNull() },
                 recentlyOpened = json.optInt("opened").coerceIn(0, RecentlyOpened.KEEP),
+                tags = extraTags,
+                matchAllTags = json.optBoolean("matchAllTags", true),
+                folderPrefix = json.optString("folderPrefix").takeIf { it.isNotBlank() },
+                query = json.optString("query").takeIf { it.isNotBlank() },
             )
         }.getOrNull()
     }

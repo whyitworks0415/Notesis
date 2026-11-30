@@ -672,7 +672,7 @@ private fun DisplayGroup() {
     val shown = draft ?: UiScale.scale
     AppearanceSlider("Size", "%.0f%%".format(shown * 100), shown, UiScale.MIN..UiScale.MAX,
         step = UiScale.STEP, default = UiScale.DEFAULT,
-        note = "Everything the app draws, its words included, from 50% to 150%. 100% is the system's own size; the page keeps its own zoom.",
+        note = "Everything the app draws, its words included, from 65% to 185%. The page keeps its own zoom.",
     ) { draft = it }
 }
 

@@ -46,4 +46,18 @@ class BoardTextStoreTest {
         // And none on the page itself.
         assertTrue(store.load("board-text-fixture").pages[0].images.isEmpty())
     }
+
+    @Test fun asyncSaveLaterKeepsBoardTextBoxes() {
+        val store = NoteStore(context)
+        val document = store.load("board-text-fixture")
+        document.board.images += PageImage("t2", -320f, 180f, 260f, 70f, TextBoxContent("Saved async"))
+        // Even when board.dirty is false (e.g. a later page edit triggers saveLater), meta.json keeps board.images.
+        store.saveLater("board-text-fixture", "Board", document)
+        store.settled()
+
+        val again = store.load("board-text-fixture").board.images
+        assertEquals(1, again.size)
+        assertEquals("Saved async", again[0].textContent?.text)
+        assertEquals(-320f, again[0].x, 0.01f)
+    }
 }

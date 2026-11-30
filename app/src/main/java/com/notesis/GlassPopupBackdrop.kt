@@ -51,9 +51,11 @@ internal fun DrawScope.drawBackdropAligned(layer: GraphicsLayer, sourceOrigin: O
     val far = coordinates.localToScreen(Offset(width, height))
     if (!near.isFinite || !far.isFinite || !sourceOrigin.isFinite) return
     val a = backdropAlignment(sourceOrigin.x, sourceOrigin.y, near.x, near.y, far.x, far.y, width, height)
+    val layerScale = BackdropLayerScale.of(layer)
     withTransform({
         scale(a.scaleX, a.scaleY, pivot = Offset.Zero)
         translate(a.shiftX, a.shiftY)
+        if (layerScale < 0.99f) scale(1f / layerScale, 1f / layerScale, pivot = Offset.Zero)
     }) { drawLayer(layer) }
 }
 

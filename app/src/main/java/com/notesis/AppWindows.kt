@@ -33,7 +33,7 @@ internal fun ProvideAppDensity(content: @Composable () -> Unit) {
         content()
         return
     }
-    CompositionLocalProvider(LocalDensity provides scaledDensity(current, UiScale.scale), content = content)
+    CompositionLocalProvider(LocalDensity provides scaledDensity(current, UiScale.drawn), content = content)
 }
 
 @Composable

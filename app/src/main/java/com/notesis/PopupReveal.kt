@@ -61,6 +61,8 @@ internal fun Modifier.revealOutOf(growth: PopupGrowth, corner: Dp, anchor: (Layo
     val layer = rememberGraphicsLayer()
     // The size the layer was last recorded at; 0 until the first recording.
     val recorded = remember { IntArray(2) }
+    val iosGlass = LocalSkin.current == Skin.LIQUID_GLASS &&
+        LocalSkinSettings.current.liquidStyle == LiquidStyle.IOS
     return this.onGloballyPositioned { coordinates ->
         val at = anchor(coordinates) ?: return@onGloballyPositioned
         local[0] = at.x; local[1] = at.y
@@ -69,24 +71,40 @@ internal fun Modifier.revealOutOf(growth: PopupGrowth, corner: Dp, anchor: (Layo
         val w = growth.width.value
         val h = growth.height.value
         if (!growth.moving(w, h)) return@graphicsLayer
-        shape = DropShape(popupDrop(local[0], local[1], size.width, size.height, REVEAL_START.toPx(), corner.toPx(), w, h))
+        val clampedW = w.coerceIn(0f, 1f)
+        val clampedH = h.coerceIn(0f, 1f)
+        shape = DropShape(popupDrop(local[0], local[1], size.width, size.height, REVEAL_START.toPx(), corner.toPx(), clampedW, clampedH))
         clip = true
         // Seen from the start; gone only once it is back in the button.
-        alpha = ((w + h) / 2f / 0.08f).coerceIn(0f, 1f)
-        // A trace of blur along its fastest moment, at the strength set in
-        // Motion: the surface's edges move at its growth's speed times its size.
-        renderEffect = motionBlurEffect(BlurPart.POPUPS, growth.width.velocity * size.width, growth.height.velocity * size.height,
-            POPUP_BLUR_MAX.toPx())
+        alpha = ((clampedW + clampedH) / 2f / 0.08f).coerceIn(0f, 1f)
+        if (iosGlass) {
+            // Apple Liquid Glass menus reveal razor-sharp out of their button
+            // on the snappy iOS spring without Gaussian motion smear (which
+            // saves two full-panel GPU blur passes every animation frame).
+            renderEffect = null
+        } else {
+            // A trace of blur along its fastest moment, at the strength set in
+            // Motion: the surface's edges move at its growth's speed times its size.
+            renderEffect = motionBlurEffect(BlurPart.POPUPS, growth.width.velocity * size.width, growth.height.velocity * size.height,
+                POPUP_BLUR_MAX.toPx())
+        }
     }.drawWithContent {
         if (layer.isReleased || size.width <= 0f || size.height <= 0f) {
             drawContent(); return@drawWithContent
         }
         val moving = growth.moving(growth.width.value, growth.height.value)
+        if (!moving) {
+            // At rest, draw straight without keeping an extra full-panel layer recording.
+            recorded[0] = 0; recorded[1] = 0
+            layer.compositingStrategy = CompositingStrategy.Auto
+            drawContent()
+            return@drawWithContent
+        }
         // Kept as a texture while it moves: only the outline above changes,
         // so the render thread composites what it already has.
-        layer.compositingStrategy = if (moving) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+        layer.compositingStrategy = CompositingStrategy.Offscreen
         val w = size.width.toInt(); val h = size.height.toInt()
-        if (!moving || recorded[0] != w || recorded[1] != h) {
+        if (recorded[0] != w || recorded[1] != h) {
             layer.record { this@drawWithContent.drawContent() }
             recorded[0] = w; recorded[1] = h
         }

@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -43,6 +44,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -83,14 +85,49 @@ fun Modifier.captureLiquidGlassBackdrop(
 ): Modifier {
     if (paused == null && source == null) return layerBackdrop(backdrop)
     // The page's screen origin is supplied by GlassPopupBackdrop. Avoid a
-    // second page recording and full-screen texture upload during input.
+    // second page recording and full-screen texture upload during input, and
+    // downscale backdrop recording during active motion/writing or warm states
+    // so live glass stays cool on tablet GPUs.
     return this.drawWithContent {
-        drawContent()
         val layer = backdrop.graphicsLayer
         val requested = IntSize(size.width.toInt(), size.height.toInt())
         val hold = paused?.invoke() == true
-        if (!layer.isReleased && shouldRecordGlassBackdrop(layer.size, requested, hold)) {
-            layer.record(requested) { source?.invoke(this) ?: this@drawWithContent.drawContent() }
+        val profile = glassThermalProfile(
+            state = InteractionGovernor.state,
+            thermalStatus = InteractionGovernor.thermalStatus,
+            powerSave = InteractionGovernor.powerSave,
+            sustainedActiveMs = 0L,
+            refreshHz = InteractionGovernor.refreshHz,
+        )
+        val recordScale = if (source != null) profile.backdropScale else 1f
+        val scaledTarget = if (recordScale < 0.99f && requested.width > 0 && requested.height > 0) {
+            IntSize(
+                kotlin.math.ceil(requested.width * recordScale).toInt().coerceAtLeast(1),
+                kotlin.math.ceil(requested.height * recordScale).toInt().coerceAtLeast(1),
+            )
+        } else requested
+        val recordNow = !layer.isReleased && shouldRecordGlassBackdrop(layer.size, scaledTarget, hold)
+        if (source == null) {
+            if (recordNow) {
+                BackdropLayerScale.set(layer, 1f)
+                // Record once and composite the layer rather than drawing the whole screen twice.
+                layer.record(requested) { this@drawWithContent.drawContent() }
+                drawLayer(layer)
+            } else {
+                drawContent()
+            }
+        } else {
+            drawContent()
+            if (recordNow) {
+                BackdropLayerScale.set(layer, recordScale)
+                layer.record(scaledTarget) {
+                    if (recordScale < 0.99f) {
+                        scale(recordScale, recordScale, pivot = androidx.compose.ui.geometry.Offset.Zero) { source() }
+                    } else {
+                        source()
+                    }
+                }
+            }
         }
     }
 }
@@ -187,7 +224,11 @@ fun Modifier.liquidGlass(
             shadows = shadows && shadowElevation > 0.dp, rim = drawBorder, amount = amount)
     }
     if (enabled && amount > 0.001f && effectsAllowed && backdrop != null) {
-        var result = this
+        val thermal = glassThermalProfile(
+            InteractionGovernor.state, InteractionGovernor.thermalStatus,
+            InteractionGovernor.powerSave, 0L, InteractionGovernor.refreshHz,
+        )
+        var result = this.trackGlassChromeBounds()
             // Cast round the glass, never under it: a shadow beneath clear glass
             // shows through it and greys the whole pane, which is the first thing
             // that kept this from looking like Apple's.
@@ -199,7 +240,7 @@ fun Modifier.liquidGlass(
                     // Backdrop의 vibrancy()는 고정 1.5배라서, 설정값을 그대로
                     // 반영할 수 있는 colorControls의 saturation을 사용합니다.
                     colorControls(saturation = 1f + settings.vibrancy * amount)
-                    blur(blurPx)
+                    blur(if (thermal.efficientPass) blurPx.coerceAtMost(with(density) { 12.dp.toPx() }) else blurPx)
                     // Backdrop's lens refracts along a rounded-rectangle SDF
                     // and throws for any other outline; see [lensSafeShape].
                     if (glassShape is CornerBasedShape) directionalLens(
@@ -208,8 +249,8 @@ fun Modifier.liquidGlass(
                         direction = settings.refractionDirection,
                         depthEffect = settings.depth > 0.5f,
                         // 1.0.6 기본 렌즈와 같은 방식으로 색수차는 임계값
-                        // 이상일 때만 켜서 거의 0인 값의 GPU 비용을 없앱니다.
-                        chromaticAberration = settings.dispersion * amount > 0.08f,
+                        // 이상일 때만 켜고, 발열·이동 중에는 생략해 GPU 비용을 줄입니다.
+                        chromaticAberration = !thermal.skipDispersion && settings.dispersion * amount > 0.08f,
                     )
                 },
                 // Apple's specular edge: light from the top left caught along the
@@ -347,18 +388,43 @@ internal fun Modifier.glassShadow(shape: Shape, elevation: Dp, dark: Boolean = f
             xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
         }
         val path = androidx.compose.ui.graphics.Path().apply { addOutline(outline) }.asAndroidPath()
+        val room = spread * 3f
+        val pad = kotlin.math.ceil(room + drop + 2f).toInt()
+        val w = kotlin.math.ceil(size.width).toInt()
+        val h = kotlin.math.ceil(size.height).toInt()
+        val cachedNode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && w > 0 && h > 0) {
+            android.graphics.RenderNode("notesis-glass-shadow").apply {
+                setPosition(-pad, -pad, w + pad, h + pad)
+                setUseCompositingLayer(true, null)
+            }
+        } else null
+        fun drawRaw(native: android.graphics.Canvas) {
+            val layer = native.saveLayer(-room, -room, size.width + room, size.height + room + drop, null)
+            native.save()
+            native.translate(0f, drop)
+            native.drawPath(path, shade)
+            native.restore()
+            // Nothing under the glass itself.
+            native.drawPath(path, cut)
+            native.restoreToCount(layer)
+        }
         onDrawBehind {
             drawIntoCanvas { canvas ->
                 val native = canvas.nativeCanvas
-                val room = spread * 3f
-                val layer = native.saveLayer(-room, -room, size.width + room, size.height + room + drop, null)
-                native.save()
-                native.translate(0f, drop)
-                native.drawPath(path, shade)
-                native.restore()
-                // Nothing under the glass itself.
-                native.drawPath(path, cut)
-                native.restoreToCount(layer)
+                if (cachedNode != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && native.isHardwareAccelerated) {
+                    if (!cachedNode.hasDisplayList()) {
+                        val rec = cachedNode.beginRecording(w + pad * 2, h + pad * 2)
+                        try {
+                            rec.translate(pad.toFloat(), pad.toFloat())
+                            drawRaw(rec)
+                        } finally {
+                            cachedNode.endRecording()
+                        }
+                    }
+                    native.drawRenderNode(cachedNode)
+                } else {
+                    drawRaw(native)
+                }
             }
         }
     }

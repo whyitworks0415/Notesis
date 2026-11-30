@@ -42,12 +42,12 @@ internal object GuideNote {
         val page = Page(width = Page.A4_WIDTH, height = Page.A4_HEIGHT, background = guide.background)
         var y = MARGIN_TOP
         fun place(content: TextBoxContent, gapAfter: Float) {
+            val metrics = measureTextBox(content, TEXT_BOX_SCALE)
             val bitmap = renderTextBox(content)
             try {
                 val added = store.addImage(noteId, bitmap) ?: return
-                // Text boxes are rendered at twice their page size; see renderTextBox.
-                val width = bitmap.width / 2f
-                val height = bitmap.height / 2f
+                val width = metrics.pageWidth
+                val height = metrics.pageHeight
                 page.images += PageImage(added.first, MARGIN_SIDE, y, width, height, content)
                 y += height + gapAfter
             } finally {

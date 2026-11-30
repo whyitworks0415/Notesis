@@ -3,6 +3,7 @@ package com.notesis
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.coroutineScope
@@ -37,6 +38,8 @@ internal suspend fun awaitPopupFrames() {
 internal class PopupGrowth(shown: Boolean) {
     val width = Animatable(if (shown) 1f else 0f)
     val height = Animatable(if (shown) 1f else 0f)
+    /** True while using Apple-style snappy liquid spring timing (iOS Liquid Glass). */
+    var iosMotion: Boolean = false
     // Animatable clears velocity when its coroutine is cancelled. Keep the
     // last frame's sample so a reversal starts with the motion it interrupted.
     private val velocities = floatArrayOf(0f, 0f)
@@ -55,8 +58,10 @@ internal class PopupGrowth(shown: Boolean) {
         // lost its first steps to that frame and jumped. It goes out unseen;
         // the curve starts on the frame after.
         val firstFrame = width.value == 0f && height.value == 0f
+        val spec = if (iosMotion) IOS_POPUP_OPEN else POPUP_OPEN
+        val startVel = if (iosMotion) IOS_POPUP_OPEN_VELOCITY else POPUP_OPEN_VELOCITY
         // Opened again while closing: on from where it is, at the speed it has.
-        move(1f, animate, POPUP_OPEN, if (midFlight()) Float.NaN else POPUP_OPEN_VELOCITY, firstFrame)
+        move(1f, animate, spec, if (midFlight()) Float.NaN else startVel, firstFrame)
     }
 
     /** At rest and shut. */
@@ -72,8 +77,9 @@ internal class PopupGrowth(shown: Boolean) {
         // shut, and each one ran a whole close from 0 to 0 as its card
         // scrolled in, frames counted as chrome motion for nothing.
         if (isShut()) return
+        val spec = if (iosMotion) IOS_POPUP_CLOSE else POPUP_CLOSE
         // Caught while still opening, it turns round at the speed it has.
-        move(0f, animate, POPUP_CLOSE, if (midFlight()) Float.NaN else 0f)
+        move(0f, animate, spec, if (midFlight()) Float.NaN else 0f)
     }
 
     private suspend fun move(target: Float, animate: Boolean, spec: AnimationSpec<Float>, velocity: Float,
@@ -109,13 +115,23 @@ internal class PopupGrowth(shown: Boolean) {
 
 /** A popup's growth, kept for as long as the popup is composed. */
 @Composable
-internal fun rememberPopupGrowth(shown: Boolean): PopupGrowth = remember { PopupGrowth(shown) }
+internal fun rememberPopupGrowth(shown: Boolean): PopupGrowth {
+    val iosStyle = LocalSkin.current == Skin.LIQUID_GLASS &&
+        LocalSkinSettings.current.liquidStyle == LiquidStyle.IOS &&
+        LocalSkinSettings.current.ios.motion.open
+    return remember { PopupGrowth(shown) }.apply { iosMotion = iosStyle }
+}
 
 /** Out of the button: Material's container spring, which lands without running past. */
 internal val POPUP_OPEN: AnimationSpec<Float> = MaterialMotion.rawContainer()
 
 /** Back into it: Material's exit spring. */
 internal val POPUP_CLOSE: AnimationSpec<Float> = MaterialMotion.rawExit()
+
+/** Apple-like liquid popup spring: crisp initial lift with a whisper of elasticity, fast settle. */
+internal val IOS_POPUP_OPEN: AnimationSpec<Float> = spring(dampingRatio = 0.84f, stiffness = springStiffness(0.24f))
+internal val IOS_POPUP_CLOSE: AnimationSpec<Float> = spring(dampingRatio = 1f, stiffness = springStiffness(0.17f))
+internal const val IOS_POPUP_OPEN_VELOCITY = 4.2f
 
 /**
  * The progress per second an opening starts with. From rest a spring's first

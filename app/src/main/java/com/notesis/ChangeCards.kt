@@ -136,9 +136,11 @@ internal fun describeCommand(words: List<String>, notes: List<NoteMeta>): Change
     }
 }
 
-/** What an agent's changes are met with: asked about first, or made at once with a card to take them back. */
+/** What an agent's changes are met with: asked about first, queued as proposals to review one by one, or made at once with an Undo card. */
 internal enum class AgentPolicy(val label: String, val saved: String) {
-    ASK("Ask first", "ask"), AUTO("Make them at once", "auto");
+    ASK("Ask first", "ask"),
+    PROPOSE("Propose first", "propose"),
+    AUTO("Make them at once", "auto");
 
     companion object {
         fun of(saved: String?): AgentPolicy = entries.firstOrNull { it.saved == saved } ?: ASK

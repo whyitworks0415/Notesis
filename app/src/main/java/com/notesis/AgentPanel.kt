@@ -137,8 +137,11 @@ private fun AgentPanel() {
                 AgentSettings.setPolicy(context, policy)
             }, Modifier.fillMaxWidth())
             Text(
-                if (policy == AgentPolicy.ASK) "A card asks before each change. Reading is never asked about."
-                else "Changes are made at once, and a pill lets you undo the latest. Reading is never asked about.",
+                when (policy) {
+                    AgentPolicy.ASK -> "A card asks before each change. Reading is never asked about."
+                    AgentPolicy.PROPOSE -> "Each change is queued as a proposal so you can accept or reject them one by one. Reading is never asked about."
+                    AgentPolicy.AUTO -> "Changes are made at once, and a pill lets you undo the latest. Reading is never asked about."
+                },
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 

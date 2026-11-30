@@ -82,11 +82,13 @@ internal fun parsePageColors(result: String?): PageColors? {
  * int, or null when it is not a colour or is mostly see-through (the bar
  * then keeps its own). rgb(), rgba() and #rgb, #rrggbb, #rrggbbaa are read.
  */
+private val CSS_RGB_REGEX = Regex("""rgba?\(\s*([^)]*)\)""")
+
 internal fun parseCssColor(result: String?): Int? {
     if (result == null) return null
     val text = result.trim().removeSurrounding("\"").replace("\\\"", "\"").trim().lowercase()
     if (text.isEmpty() || text == "null") return null
-    val rgb = Regex("""rgba?\(\s*([^)]*)\)""").find(text)
+    val rgb = CSS_RGB_REGEX.find(text)
     if (rgb != null) {
         val parts = rgb.groupValues[1].split(',', ' ', '/').filter { it.isNotBlank() }
         if (parts.size < 3) return null

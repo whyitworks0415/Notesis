@@ -1565,7 +1565,7 @@ iOS's glass as liquid_glass_widgets measured it, with Mornye's colours, continuo
 iOS together with Mornye: iOS's glass, with Mornye's colours, its continuous corners and its menus that pour out of their button.	iOS와 Mornye를 합쳤습니다: iOS의 유리에 Mornye의 색, 부드러운 모서리, 버튼에서 쏟아지듯 열리는 메뉴를 씁니다.
 Display	화면
 Interface size	인터페이스 크기
-Everything the app draws, its words included, from 50% to 150%. 100% is the system's own size; the page keeps its own zoom.	글자를 포함해 앱이 그리는 모든 것의 크기를 50%에서 150%까지 바꿉니다. 100%가 시스템 기본 크기이며, 페이지는 자체 확대 배율을 그대로 유지합니다.
+Everything the app draws, its words included, from 65% to 185%. The page keeps its own zoom.	글자를 포함해 앱이 그리는 모든 것의 크기를 65%에서 185%까지 바꿉니다. 페이지는 자체 확대 배율을 그대로 유지합니다.
 Language, brightness, size, light or dark, icons and colors	언어, 밝기, 크기, 라이트·다크, 아이콘, 색
 Setting	설정
 Line type	선 종류
@@ -1980,3 +1980,135 @@ Change text box {1} beside the pages of “{0}” to “{2}”	“{0}” 페이�
 Change how text box {1} beside the pages of “{0}” looks	“{0}” 페이지 밖의 글상자 {1} 모양 바꾸기
 Change how text box {2} on page {1} of “{0}” looks	“{0}” {1}쪽의 글상자 {2} 모양 바꾸기
 Remove text box {1} from beside the pages of “{0}”	“{0}” 페이지 밖의 글상자 {1} 지우기
+Propose first	먼저 제안받기
+Each change is queued as a proposal so you can accept or reject them one by one. Reading is never asked about.	모든 변경이 제안으로 쌓여 한 건씩 수락하거나 거절할 수 있습니다. 읽기는 묻지 않습니다.
+Studio	스튜디오
+Workspace studio	워크스페이스 스튜디오
+Collab	협업
+Domains	분야별
+Navigate	탐색
+Library hub	라이브러리 허브
+Note graph	노트 관계 그래프
+Unified search	통합 검색
+Decisions	결정 사항 모아 보기
+Templates	템플릿
+Template gallery	템플릿 모음
+Plugins & rules	플러그인·자동화
+Encrypted sync	암호화 동기화
+Offline mode · edits queue locally and merge on reconnect	오프라인 모드 · 변경을 저장해 두었다가 재연결 시 자동 병합합니다
+Encrypted relay connected (AES-256-GCM)	암호화 중계 연결됨 (AES-256-GCM)
+Room ID	방 ID
+Passphrase	암호 문구
+Host Wi-Fi room	Wi-Fi 방 열기
+Join relay / peer	중계 / 기기 참여
+Disconnect	연결 끊기
+LAN or Relay WebSocket URL	LAN 또는 중계 WebSocket 주소
+Participants & Follow mode	참여자 및 따라가기 모드
+No other participants connected yet.	아직 연결된 다른 참여자가 없습니다.
+Follow	따라가기
+Unfollow	따라가기 중지
+In-note voice chat & multi-tablet wall	노트 내 음성 대화 및 다중 태블릿 연결
+Start voice chat	음성 대화 시작
+Leave voice chat	음성 대화 나가기
+Mute	음소거
+Unmute	음소거 해제
+Stitch tablets	태블릿 이어 붙이기
+Stitched 2-tablet whiteboard ready	태블릿 2대 연결 화이트보드가 준비되었습니다
+Versions & draft branches	버전 기록 및 시안 브랜치
+New branch name	새 브랜치 이름
+Snapshot / Branch	스냅샷 / 브랜치
+Sharing permissions	공유 권한
+Edit region only	특정 영역만 편집
+Collaborator	참여자
+Create invite	초대 토큰 만들기
+Anchored comments	위치 댓글
+Add comment with @mention	@멘션과 함께 댓글 남기기
+Pin	고정
+Resolve	해결
+Reopen	다시 열기
+Proposals (review 1 by 1)	제안 목록 (한 건씩 검토)
+No pending proposals. Switch Agent connection to 'Propose first' to review every agent edit here.	대기 중인 제안이 없습니다. 에이전트 연결을 '먼저 제안받기'로 바꾸면 변경마다 여기서 수락·거절할 수 있습니다.
+Accept	수락
+Reject	거절
+Reject all	모두 거절
+Delegate region to agent	영역 지정 위임
+Organize region as table	이 영역을 표로 정리
+Sketch to diagram	이 스케치를 다이어그램으로
+Summarize region	이 영역 요약
+Extract action items	할 일·결정 추출
+Review & critique	검토 및 개선 제안
+Custom instruction	직접 지시
+Assign region task	영역 작업 맡기기
+Multi-agent role work board	다중 에이전트 역할 작업 보드
+Research	조사
+Organize	정리
+Review	검토
+Design	디자인
+Task title	작업 제목
+Assign	맡기기
+Queued	대기
+Running	진행 중
+In review	검토 대기
+Failed	실패
+Agent provenance & undo	에이전트 출처 및 되돌리기
+No agent-authored items recorded yet.	에이전트가 만든 항목이 아직 없습니다.
+Construction	건설
+Dev	개발
+Planning	기획
+Drawing scale & CAD dimensions	도면 축척 및 치수 표시
+Reference length (mm)	기준 길이 (mm)
+Calibrate scale	축척 맞추기
++ Linear dimension	+ 선형 치수
++ Area callout	+ 면적 표시
+Apply trade layers	공정별 레이어 적용
+Added 6 construction trade layers	건설 공정별 레이어 6종을 추가했습니다
+Defect punch list & field report	하자 목록 및 현장 보고서
+Defect title	하자 제목
+Pin defect	하자 핀 추가
+Export field report	현장 보고서 내보내기
+Saved field-report.md & .html	field-report.md 및 .html을 저장했습니다
+Syntax-highlighted code block	구문 강조 코드 블록
++ Add code block	+ 코드 블록 추가
+Sketch to ER / Sequence diagram	스케치를 ER · 시퀀스 다이어그램으로
+Convert to ER	ER 다이어그램 변환
+Convert to Sequence	시퀀스 다이어그램 변환
+GitHub issue / PR card	GitHub 이슈 · PR 카드
+owner/repo#123 or URL	owner/repo#123 또는 URL
+Link card	카드 연결
+Planning boards & widgets	기획 보드 및 위젯
++ Kanban	+ 칸반
++ Timeline	+ 타임라인
++ Mind map	+ 마인드맵
++ Sticky	+ 포스트잇
+Dot voting	점 찍기 투표
+Start dot voting (3 votes each)	점 찍기 투표 시작 (1인 3표)
++ Place vote dot	+ 투표 점 찍기
+Hide votes	투표 숨기기
+Reveal tally	집계 공개
+Vector shapes & artboards	벡터 도형 및 아트보드
++ Rounded rect	+ 둥근 사각형
++ Ellipse	+ 타원
++ Artboard frame	+ 아트보드 프레임
++ Symbol	+ 심볼
+Export SVG & Figma	SVG 및 Figma 내보내기
+Export SVG	SVG 내보내기
+Export Figma JSON	Figma JSON 내보내기
+Exported export.svg	export.svg로 내보냈습니다
+Exported export.figma.json	export.figma.json으로 내보냈습니다
+Infinite canvas minimap	무한 캔버스 미니맵
+Show minimap	미니맵 표시
+Location bookmarks	위치 북마크
+Bookmark name	북마크 이름
+Save spot	현재 위치 저장
+Presentation mode	발표 모드
+Step cleanly through frames, bookmarks, or pages in order.	프레임, 북마크, 페이지 순서대로 깔끔하게 넘기며 발표합니다.
+Start presentation	발표 시작
+Hide notes	메모 숨기기
+Exit	종료
+Building note graph…	노트 관계 그래프를 만드는 중…
+Open note	노트 열기
+Search (tag: in:pdf in:textbox in:code in:comment in:defect)	통합 검색 (tag: in:pdf in:textbox in:code in:comment in:defect)
+No [DECISION], [RISK], or action checkboxes found across your notes yet.	노트에서 [DECISION], [RISK], 할 일 체크박스를 아직 찾지 못했습니다.
+General	공통
+Development	개발
+Plugin packs	플러그인 팩

@@ -64,9 +64,9 @@ internal object LabPerformance {
      * [GLASS_INK_AFTER_STROKE] once each stroke or erase ends, or
      * [GLASS_INK_AFTER_PAUSE] once the pen has rested. Read as the page is drawn.
      */
-    @Volatile var glassInk = GLASS_INK_AFTER_STROKE
+    @Volatile var glassInk = GLASS_INK_LIVE
         private set
-    var glassInkShown by mutableStateOf(GLASS_INK_AFTER_STROKE)
+    var glassInkShown by mutableStateOf(GLASS_INK_LIVE)
         private set
 
     fun setGlassInk(context: Context, mode: Int) {
@@ -97,7 +97,12 @@ internal object LabPerformance {
         }
         efficientGlass = prefs.getBoolean("efficientGlass", false)
         glassFollowsScroll = prefs.getBoolean("glassFollowsScroll", true)
-        glassInk = prefs.getInt("glassInk", GLASS_INK_AFTER_STROKE).coerceIn(GLASS_INK_LIVE, GLASS_INK_AFTER_PAUSE)
+        // The owner asked for the glass to show ink as it is written: move
+        // every copy to live once; a later choice in Lab is kept.
+        if (!prefs.getBoolean("glassLiveV1", false)) {
+            prefs.edit().putInt("glassInk", GLASS_INK_LIVE).putBoolean("glassLiveV1", true).apply()
+        }
+        glassInk = prefs.getInt("glassInk", GLASS_INK_LIVE).coerceIn(GLASS_INK_LIVE, GLASS_INK_AFTER_PAUSE)
         glassInkShown = glassInk
         glassFollowsScrollShown = glassFollowsScroll
         writingBoost = prefs.getBoolean("writingBoost", true)
@@ -166,7 +171,8 @@ internal class LabRunGuard {
 
     /** In front of the reader: a run that ends from here without [left] did not end cleanly. */
     fun entered(context: Context) {
-        prefs(context).edit().putBoolean(KEY_OPEN, true).commit()
+        // Apply asynchronously on resume so onResume never stalls the UI thread on disk fsync.
+        prefs(context).edit().putBoolean(KEY_OPEN, true).apply()
     }
 
     /** Stopped as it should be. A run that got this far also clears the count. */

@@ -70,1112 +70,6 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.atan2
 
-/**
- * Deepest zoom worth sharpening for, in screen pixels per page unit.
- *
- * Not the zoom limit - that is [InkCanvasView.MAX_ZOOM], and it is a multiple
- * of fit-to-width, because a limit in page units means a different amount of
- * magnification on every screen. This is where the mesh and the PDF tiles stop
- * being rebuilt finer: past it the picture is magnified rather than redrawn,
- * which costs nothing and is the right trade at the far end of the range.
- */
-const val MAX_CANVAS_SCALE = 16f
-
-/** Keep the pen outline well below one screen pixel before path antialiasing. */
-const val TESSELLATION_TARGET_PX = 0.1f
-
-/**
- * Mesh fidelity for a stroke about to be shown at [scale] screen pixels per page
- * unit, expressed in page units.
- *
- * Ink bakes a stroke's outline - antialiasing band included - when the stroke is
- * created, so magnifying the mesh magnifies the softness with it. Pinning
- * epsilon at the deepest zoom would keep every stroke sharp, but it also makes
- * every stroke carry that vertex count forever, which costs memory on a long
- * note and time on every stroke drawn. Choosing it from the zoom in use, and
- * rebuilding when the zoom moves, gets the same picture for what the picture
- * actually needs.
- */
-/** The whiteboard's side room, in note widths: see InkCanvasView.boardMargin. */
-internal const val BOARD_MARGIN_MIN = 0.02f
-internal const val BOARD_MARGIN_MAX = 3f
-
-fun epsilonFor(scale: Float): Float =
-    tunedEpsilon(TESSELLATION_TARGET_PX, InkTuning.meshDetail) / scale.coerceIn(1f, MAX_CANVAS_SCALE)
-
-/**
- * Powers of two, so a pinch settles onto one of a handful of fidelities instead
- * of asking for a slightly different mesh at every zoom level along the way.
- */
-fun tessellationBucket(scale: Float): Float {
-    var bucket = 1f
-    while (bucket < scale && bucket < MAX_CANVAS_SCALE) bucket *= 2f
-    return bucket.coerceAtMost(MAX_CANVAS_SCALE)
-}
-
-/**
- * Reads kept page pictures for every canvas, one at a time. One worker for the
- * app rather than one per view: a thread each would stay behind for every note
- * opened, and it idles away when there is nothing to read.
- */
-/**
- * Builds whiteboard strokes at a new fidelity off the UI thread. A note with a
- * lot off its pages rebuilt two dozen strokes in every frame after each zoom,
- * on the UI thread, until all were done: a stutter as long as the board was big.
- */
-private val BOARD_BUILDER = java.util.concurrent.ThreadPoolExecutor(
-    0, 1, 5L, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue(),
-) { runnable -> Thread(runnable, "notesis-board").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 } }
-
-private val STAND_IN_WORKER = java.util.concurrent.ThreadPoolExecutor(
-    0, 1, 5L, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue(),
-) { runnable -> Thread(runnable, "notesis-stand-in").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 } }
-
-/**
- * The mesh fidelity pages are read in and refined at: [tessellationBucket]
- * above 1, and below it halves down to [MIN_LOD_SCALE] - zoomed out to a
- * third, a page's strokes need a third of the detail, and building them at
- * full detail was most of what a page coming on screen cost there.
- */
-fun lodBucket(scale: Float): Float {
-    if (scale >= 1f) return tessellationBucket(scale)
-    var bucket = 1f
-    while (bucket / 2f >= scale && bucket / 2f >= MIN_LOD_SCALE) bucket /= 2f
-    return bucket
-}
-
-/** The epsilon for a [lodBucket], which may be below 1. */
-fun lodEpsilonFor(bucket: Float): Float =
-    tunedEpsilon(TESSELLATION_TARGET_PX, InkTuning.meshDetail) / bucket.coerceIn(MIN_LOD_SCALE, MAX_CANVAS_SCALE)
-
-const val MIN_LOD_SCALE = 0.25f
-
-/**
- * Whether a stroke built at epsilon [have] is rebuilt for [want]: when it is
- * coarser than wanted, or more than [FINER_KEPT] times finer (a deep zoom
- * left behind, its meshes far bigger than the screen needs). Zooming out a
- * step or two keeps the finer meshes rather than rebuilding every stroke on
- * screen for less detail and rebuilding them again on the way back.
- */
-fun needsRetessellation(have: Float, want: Float): Boolean =
-    have > want * (1f + RELATIVE_SLOP) || have * FINER_KEPT * (1f + RELATIVE_SLOP) < want
-
-/** Whether a page built for bucket [have] serves bucket [want]; see [needsRetessellation]. */
-fun bucketServes(have: Float, want: Float): Boolean =
-    have > 0f && have * (1f + RELATIVE_SLOP) >= want && have <= want * FINER_KEPT * (1f + RELATIVE_SLOP)
-
-const val FINER_KEPT = 4f
-private const val RELATIVE_SLOP = 0.001f
-
-/** 급회전 한 프레임에서는 예측점이 코너 바깥으로 튀지 않게 합니다. */
-internal fun shouldSuppressPrediction(
-    previousDx: Float,
-    previousDy: Float,
-    nextDx: Float,
-    nextDy: Float,
-): Boolean {
-    val previousLength = hypot(previousDx, previousDy)
-    val nextLength = hypot(nextDx, nextDy)
-    if (previousLength < 0.5f || nextLength < 0.5f) return false
-    val cosine = (previousDx * nextDx + previousDy * nextDy) /
-        (previousLength * nextLength)
-    return cosine < PREDICTION_CORNER_COSINE
-}
-
-/** Fraction of the predictor's path that lands at the requested fixed horizon. */
-internal fun predictionLeadFraction(realTimeMs: Long, predictedTimeMs: Long, leadMs: Long): Float {
-    val available = predictedTimeMs - realTimeMs
-    if (available <= 0L || available <= leadMs) return 1f
-    return (leadMs.toFloat() / available).coerceIn(0f, 1f)
-}
-
-private const val PREDICTION_CORNER_COSINE = 0.57f
-
-/** Fidelity for a stroke that has no zoom context yet, such as one just loaded. */
-const val STROKE_EPSILON = TESSELLATION_TARGET_PX
-
-/** Long edge of the picture a selection keeps in the library. */
-private const val LIBRARY_PREVIEW_PX = 512f
-private const val STROKE_GRID_CELL = 256f
-private const val MAX_GRID_CELLS_PER_STROKE = 64
-/** Below this fraction of the tip width, the previous eraser tip still covers the move. */
-private const val ERASER_SAMPLE_DISTANCE_FRACTION = 0.08f
-
-/** A page's ink draw weight, until its strokes or their meshes change; see DryLayer.inkDrawWeight. */
-private class InkWeight(val revision: Long, val meshRevision: Long, val size: Int, val weight: Int)
-
-/**
- * A page's committed ink recorded once into a hardware display list.
- *
- * Ink's mesh renderer sets a dozen shader uniforms and makes several JNI calls
- * per stroke per draw, so redrawing a dense page directly cost tens of
- * milliseconds every frame it moved. The mesh shader depends on the zoom but
- * not on the pan, so a recording made at one zoom can be replayed at any scroll
- * position for the price of a single draw call.
- */
-private class InkNode(val node: android.graphics.RenderNode) {
-    var scale = 0f
-    var prefix: InkRenderPrefix<Stroke>? = null
-    /** The page's revision when recorded: the same ink, whatever meshes it was drawn from since. */
-    var revision = Long.MIN_VALUE
-    var meshRevision = Long.MIN_VALUE
-    var meshInk = false
-    var highlighterAbove = false
-    /** The translucent layer look it was recorded under, or null for all opaque. */
-    var look: LayerLook? = null
-}
-
-/** Whether a page held highlighter ink, as of the stroke list it was computed for. */
-private class HighlightState(val revision: Long, val meshRevision: Long, val size: Int, val has: Boolean)
-
-/** A page-local spatial index used by both dense-page drawing and culling. */
-internal class StrokeGrid(private val boundedPage: Boolean = true) {
-    private class Entry(
-        val stroke: Stroke,
-        val bounds: RectF,
-        var order: Int,
-        var cellKeys: LongArray = LongArray(0),
-    )
-
-    private val cells = HashMap<Long, MutableList<Entry>>()
-    private val spanning = ArrayList<Entry>()
-    private val entries = IdentityHashMap<Stroke, Entry>()
-    private val ordered = ArrayList<Entry?>()
-    private val included = java.util.BitSet()
-    private val result = ArrayList<Stroke>()
-    private var revision = Long.MIN_VALUE
-    private var meshRevision = Long.MIN_VALUE
-    private var indexedSize = 0
-    private var firstStroke: Stroke? = null
-    private var lastStroke: Stroke? = null
-
-    private var tree: NativeBoundsTree? = null
-    private var treeOrders = 0
-    private var treeEntries = 0
-    private var queryValid = false
-    private val lastQuery = FloatArray(4)
-
-    fun visible(page: Page, left: Float, top: Float, right: Float, bottom: Float): List<Stroke> {
-        sync(page)
-        if (queryValid && lastQuery[0] == left && lastQuery[1] == top && lastQuery[2] == right && lastQuery[3] == bottom) return result
-        result.clear()
-        queryValid = false
-        if (!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite() || right < left || bottom < top) return result
-        if (boundedPage && left <= 0f && top <= 0f && right >= page.width && bottom >= page.height) {
-            return page.strokes
-        }
-        included.clear()
-        prepareTree()
-        val native = tree?.takeIf { nativeBoundsUseful(entries.size, treeEntries, ordered.size - treeOrders) }
-        val found = native?.query(left, top, right, bottom) ?: -1
-        if (found >= 0 && native != null) {
-            for (i in 0 until found) included.set(native.ids.get(i))
-            // New strokes remain a cheap tail until there is enough work to rebuild.
-            for (i in treeOrders until ordered.size) ordered[i]?.let { include(it, left, top, right, bottom) }
-        } else {
-            val firstX = cell(left)
-            val lastX = cell(right)
-            val firstY = cell(top)
-            val lastY = cell(bottom)
-            val cellCount = (lastX.toLong() - firstX + 1).toDouble() * (lastY.toLong() - firstY + 1)
-            if (cellCount > 4096) {
-                // An unbounded board can span billions of empty cells when zoomed out.
-                for (entry in ordered) entry?.let { include(it, left, top, right, bottom) }
-            } else {
-                for (y in firstY..lastY) for (x in firstX..lastX) {
-                    cells[key(x, y)]?.forEach { entry -> include(entry, left, top, right, bottom) }
-                }
-                spanning.forEach { entry -> include(entry, left, top, right, bottom) }
-            }
-        }
-        var order = included.nextSetBit(0)
-        while (order >= 0) {
-            ordered.getOrNull(order)?.let { result += it.stroke }
-            order = included.nextSetBit(order + 1)
-        }
-        lastQuery[0] = left; lastQuery[1] = top; lastQuery[2] = right; lastQuery[3] = bottom
-        queryValid = true
-        return result
-    }
-
-    /** The initial load builds this on its worker; later appends are amortised. */
-    private fun prepareTree(offThread: Boolean = false) {
-        // A dense tree can take longer than a display frame to build. The page
-        // loader builds it; a UI query only builds small trees and uses the grid otherwise.
-        if (entries.size !in NativeBoundsTree.MIN_STROKES..NativeBoundsTree.MAX_STROKES) {
-            tree = null; treeOrders = 0; treeEntries = 0; return
-        }
-        if (!offThread && (entries.size > 2048 || InteractionGovernor.state != Interaction.IDLE)) return
-        if (!SpatialNative.ready) return
-        if (tree != null && nativeBoundsUseful(entries.size, treeEntries, ordered.size - treeOrders)) return
-        val built = NativeBoundsTree.build(entries.size) { buffer ->
-            for (entry in ordered) if (entry != null) {
-                buffer.putFloat(entry.bounds.left).putFloat(entry.bounds.top)
-                    .putFloat(entry.bounds.right).putFloat(entry.bounds.bottom).putInt(entry.order)
-            }
-        }
-        if (built != null) { tree = built; treeOrders = ordered.size; treeEntries = entries.size }
-    }
-
-    private fun include(entry: Entry, left: Float, top: Float, right: Float, bottom: Float) {
-        if (included[entry.order]) return
-        val box = entry.bounds
-        if (box.right >= left && box.left <= right && box.bottom >= top && box.top <= bottom) {
-            included.set(entry.order)
-        }
-    }
-
-    private fun sync(page: Page) {
-        val strokes = page.strokes
-        val endpointsMatch = indexedSize == 0 || strokes.isNotEmpty() &&
-            firstStroke === strokes.first() && lastStroke === strokes.last()
-        if (revision == page.revision && meshRevision == page.meshRevision &&
-            indexedSize == strokes.size && endpointsMatch) return
-
-        queryValid = false
-        // The dominant edit is one stroke appended at pen-up. Index just that
-        // suffix; erase, lasso, load-at-front, and retessellation rebuild once.
-        val appendOnly = meshRevision == page.meshRevision && strokes.size > indexedSize &&
-            (indexedSize == 0 || strokes.getOrNull(indexedSize - 1) === lastStroke)
-        if (!appendOnly) {
-            tree = null; treeOrders = 0; treeEntries = 0
-            included.clear(); ordered.clear()
-            val present = java.util.Collections.newSetFromMap(IdentityHashMap<Stroke,Boolean>())
-            present.addAll(strokes)
-            val old = entries.entries.iterator()
-            while (old.hasNext()) {
-                val entry = old.next().value
-                if (entry.stroke in present) continue
-                if (entry.cellKeys.isEmpty()) spanning.remove(entry)
-                else for (key in entry.cellKeys) {
-                    val cell = cells[key] ?: continue
-                    cell.remove(entry)
-                    if (cell.isEmpty()) cells.remove(key)
-                }
-                old.remove()
-            }
-            for (stroke in strokes) {
-                val kept = entries[stroke]
-                if (kept == null) index(stroke, ordered.size)
-                else { kept.order = ordered.size; ordered += kept }
-            }
-        } else for (i in indexedSize until strokes.size) index(strokes[i], ordered.size)
-        indexedSize = strokes.size
-        firstStroke = strokes.firstOrNull()
-        lastStroke = strokes.lastOrNull()
-        revision = page.revision
-        meshRevision = page.meshRevision
-    }
-
-    /**
-     * Indexes [strokes] ahead of the page that will hold them, off the UI
-     * thread: a page read in used to build its whole index inside the first
-     * frame that drew it. [adopt] binds it to the page once it is applied.
-     */
-    fun prebuild(strokes: List<Stroke>) {
-        for (i in strokes.indices) index(strokes[i], ordered.size)
-        indexedSize = strokes.size
-        firstStroke = strokes.firstOrNull()
-        lastStroke = strokes.lastOrNull()
-        prepareTree(offThread = true)
-    }
-
-    /** True, and current for [page], if [page] holds exactly what was [prebuild]-indexed. */
-    fun adopt(page: Page): Boolean {
-        val strokes = page.strokes
-        if (strokes.size != indexedSize || strokes.firstOrNull() !== firstStroke || strokes.lastOrNull() !== lastStroke) {
-            return false
-        }
-        revision = page.revision
-        meshRevision = page.meshRevision
-        return true
-    }
-
-    fun remove(page: Page, removed: Collection<Stroke>) {
-        queryValid = false
-        for (stroke in removed) {
-            val entry = entries.remove(stroke) ?: continue
-            if (entry.cellKeys.isEmpty()) {
-                spanning.remove(entry)
-            } else {
-                for (key in entry.cellKeys) {
-                    val cell = cells[key] ?: continue
-                    cell.remove(entry)
-                    if (cell.isEmpty()) cells.remove(key)
-                }
-            }
-            ordered[entry.order] = null
-            included.clear(entry.order)
-        }
-        indexedSize = page.strokes.size
-        firstStroke = page.strokes.firstOrNull()
-        lastStroke = page.strokes.lastOrNull()
-        revision = page.revision
-        meshRevision = page.meshRevision
-    }
-
-    private fun index(stroke: Stroke, order: Int) {
-        val box = stroke.shape.computeBoundingBox() ?: return
-        val bounds = RectF(box.xMin, box.yMin, box.xMax, box.yMax)
-        val entry = Entry(stroke, bounds, order)
-        entries[stroke] = entry
-        while (ordered.size < order) ordered += null
-        ordered += entry
-        val firstX = cell(bounds.left)
-        val lastX = cell(bounds.right)
-        val firstY = cell(bounds.top)
-        val lastY = cell(bounds.bottom)
-        val count = (lastX.toLong() - firstX + 1L) * (lastY.toLong() - firstY + 1L)
-        if (count > MAX_GRID_CELLS_PER_STROKE) {
-            spanning += entry
-            return
-        }
-        val keys = LongArray(count.toInt())
-        var at = 0
-        for (y in firstY..lastY) for (x in firstX..lastX) {
-            val key = key(x, y)
-            keys[at++] = key
-            cells.getOrPut(key) { ArrayList() } += entry
-        }
-        entry.cellKeys = keys
-    }
-
-    private fun cell(value: Float): Int = kotlin.math.floor(value / STROKE_GRID_CELL).toInt()
-    private fun key(x: Int, y: Int): Long = (x.toLong() shl 32) xor (y.toLong() and 0xFFFFFFFFL)
-}
-
-/** Primitive lasso storage: no boxed Float is created for every stylus sample. */
-internal class FloatPointBuffer(initialCapacity: Int = 2048) {
-    private var values = FloatArray(initialCapacity.coerceAtLeast(2))
-    var size: Int = 0
-        private set
-
-    operator fun get(index: Int): Float {
-        require(index in 0 until size)
-        return values[index]
-    }
-
-    fun clear() {
-        size = 0
-    }
-
-    fun add(x: Float, y: Float) {
-        ensureCapacity(size + 2)
-        values[size++] = x
-        values[size++] = y
-    }
-
-    /** Keeps enough geometry for the loop while discarding sub-pixel input noise. */
-    fun addIfFarEnough(x: Float, y: Float, minimumDistance: Float): Boolean {
-        if (size >= 2) {
-            val dx = x - values[size - 2]
-            val dy = y - values[size - 1]
-            if (dx * dx + dy * dy < minimumDistance * minimumDistance) return false
-        }
-        add(x, y)
-        return true
-    }
-
-    fun contains(x: Float, y: Float): Boolean {
-        val count = size / 2
-        if (count < 3) return false
-        var inside = false
-        var j = count - 1
-        for (i in 0 until count) {
-            if (edgeCrosses(i, j, x, y)) inside = !inside
-            j = i
-        }
-        return inside
-    }
-
-    /**
-     * Whether the edge from point [j] to point [i] crosses the ray going right
-     * from (x, y): one step of [contains], which [LassoHitCache] takes edge
-     * by edge and so gets exactly the same answer.
-     */
-    fun edgeCrosses(i: Int, j: Int, x: Float, y: Float): Boolean {
-        val xi = values[i * 2]
-        val yi = values[i * 2 + 1]
-        val xj = values[j * 2]
-        val yj = values[j * 2 + 1]
-        return (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi
-    }
-
-    private fun ensureCapacity(wanted: Int) {
-        if (wanted <= values.size) return
-        values = values.copyOf(maxOf(wanted, values.size * 2))
-    }
-}
-
-private class TextRender(
-    val layout: StaticLayout,
-    val logicalWidth: Float,
-    val logicalHeight: Float,
-)
-
-
-enum class Tool {
-    PEN,
-    HIGHLIGHTER,
-    ERASER,
-
-    /**
-     * Masking tape. A marker in everything but one respect: where a stroke
-     * crosses itself the crossing is not drawn twice. Appended rather than
-     * inserted, because a tool's ordinal is what is written into saved notes.
-     */
-    MASK,
-
-    /**
-     * The pen, with the pressure the stylus is already reporting mapped to
-     * width. Kept as its own tool rather than changing what PEN means, so a
-     * note written before this existed still draws the way it was written.
-     */
-    PRESSURE_PEN,
-    PENCIL,
-
-    /** Patterned lines remain one Ink stroke instead of hundreds of marks. */
-    DOTTED,
-    DASHED,
-    DASH_DOT,
-
-    /** A pressure nib cut at an angle, so the line swells and thins with direction and weight. */
-    FOUNTAIN,
-    /** A flat nib held at 45 degrees: broad on the down-strokes, hairline across. */
-    CALLIGRAPHY,
-    /** Translucent wash whose overlaps build up, like layers of paint. */
-    WATERCOLOR,
-    /** A broad, squarish, pressure-loaded bristle laid on opaque. */
-    OIL,
-
-    /** The pencil's dab looks. See [PencilBrushes]. */
-    STAMP,
-    BUBBLE,
-    SPRAY,
-
-    // Added after the rest so every saved stroke keeps the tool it was made with.
-
-    /** The fountain pen whose line thins as it moves faster. */
-    SPEED_FOUNTAIN,
-    /** A soft, grainy lead whose darkness follows pressure. See [PencilBrushes.soft]. */
-    SOFT_PENCIL,
-    /**
-     * The pressure pen, for writing that is not meant to stay: its strokes are
-     * never written to disk, so they are gone once the note is left. See
-     * [NoteStore.save].
-     */
-    VANISHING_PEN;
-
-    fun brushFamily(): BrushFamily = when (this) {
-        HIGHLIGHTER -> highlighter
-        MASK -> masking
-        PRESSURE_PEN -> pressurePen
-        PENCIL -> pencil
-        DOTTED -> dotted
-        DASHED -> dashed
-        DASH_DOT -> dashDot
-        FOUNTAIN -> fountain
-        CALLIGRAPHY -> calligraphy
-        WATERCOLOR -> watercolor
-        OIL -> oil
-        STAMP -> PencilBrushes.stamp
-        BUBBLE -> PencilBrushes.bubble
-        SPRAY -> PencilBrushes.spray
-        SPEED_FOUNTAIN -> speedFountain
-        SOFT_PENCIL -> PencilBrushes.soft
-        VANISHING_PEN -> vanishing
-        else -> pen
-    }
-
-    /** A cut nib, whose angle can be set: the fountain pens and the calligraphy pen. */
-    fun hasNib(): Boolean = this == FOUNTAIN || this == SPEED_FOUNTAIN || this == CALLIGRAPHY
-
-    /** The angle the nib is held at when none has been chosen, in degrees. */
-    fun defaultNibAngle(): Int = if (this == CALLIGRAPHY) CALLIGRAPHY_NIB_DEGREES else FOUNTAIN_NIB_DEGREES
-
-    /**
-     * [brushFamily] with the nib turned to [nibAngle] degrees. Null, the
-     * default angle or a tool without a nib is the family as it always was, so
-     * notes written before the angle could be set draw exactly as they did.
-     */
-    fun brushFamily(nibAngle: Int?): BrushFamily {
-        // The graphite pencil has no nib; the same saved byte holds its
-        // density instead (see [nibAngleOf]), so no new page format was needed.
-        if (this == PENCIL) return nibAngle?.let(PencilBrushes::graphiteAt) ?: brushFamily()
-        if (nibAngle == null || !hasNib() || nibAngle == defaultNibAngle()) return brushFamily()
-        return angled(this, nibAngle.coerceIn(NIB_ANGLES))
-    }
-
-    companion object {
-        /** No angle of its own: the nib at its tool's default, or no nib. Fits a signed byte, as it is saved. */
-        const val NO_NIB = -128
-        const val FOUNTAIN_NIB_DEGREES = -30
-        const val CALLIGRAPHY_NIB_DEGREES = -45
-        /** The angles a nib can be turned to, in degrees from the page's horizontal. */
-        val NIB_ANGLES = -90..90
-
-        /** Written into an angled family's id, before its angle. */
-        private const val NIB_MARK = "@nib"
-        private val angledFamilies = java.util.concurrent.ConcurrentHashMap<Pair<Tool, Int>, BrushFamily>()
-
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private fun angled(tool: Tool, angle: Int): BrushFamily = angledFamilies.getOrPut(tool to angle) {
-            val base = tool.brushFamily()
-            val coat = base.coats.first()
-            base.copy(coat = coat.copy(tip = coat.tip.copy(rotationDegrees = angle.toFloat())))
-                .copy(clientBrushFamilyId = base.clientBrushFamilyId + NIB_MARK + angle)
-        }
-
-        /** The angle [family]'s nib was turned to, or null for a family at its tool's own angle. */
-        fun nibAngleOf(family: BrushFamily): Int? {
-            // A pencil's density rides in the nib's byte; see [brushFamily].
-            PencilBrushes.densityOf(family)?.let { return it }
-            val id = family.clientBrushFamilyId
-            val at = id.indexOf(NIB_MARK)
-            if (at < 0) return null
-            return id.substring(at + NIB_MARK.length).toIntOrNull()
-        }
-
-        /** The tool an angled family belongs to, by the id it was given; null for any other. */
-        private fun ofAngled(family: BrushFamily): Tool? {
-            val id = family.clientBrushFamilyId
-            val at = id.indexOf(NIB_MARK)
-            if (at < 0) return null
-            val base = id.substring(0, at)
-            return entries.firstOrNull { it.hasNib() && it.brushFamily().clientBrushFamilyId == base }
-        }
-
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private fun roundTip(stock: BrushFamily): BrushFamily {
-            val coat = stock.coats.first()
-            return stock.copy(coat = coat.copy(tip = coat.tip.copy(
-                scaleX = 1f, scaleY = 1f, cornerRounding = 1f,
-                slantDegrees = 0f, pinch = 0f, rotationDegrees = 0f,
-            )))
-        }
-
-        // The saved families. DISCARD makes CanvasStrokeRenderer fill the
-        // outline as an antialiased Path, the same rule the PDF exporter uses.
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private val pen by lazy { merged(roundTip(StockBrushes.marker())).copy(clientBrushFamilyId = "notesis.pen") }
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private val pressurePen by lazy { merged(roundTip(StockBrushes.pressurePen())).copy(clientBrushFamilyId = "notesis.pressure-pen") }
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private val vanishing by lazy { merged(roundTip(StockBrushes.pressurePen())).copy(clientBrushFamilyId = "notesis.vanishing") }
-
-        /** Whether a stroke is the vanishing pen's, which is kept only while the note is open. */
-        fun isVanishing(family: BrushFamily): Boolean = family == vanishing
-
-        // Screen-only twins: same tip, so Stroke.copy keeps the mesh, but a
-        // self-overlap the mesh renderer accepts. Its shader antialiases in
-        // screen space; the Path fill above is left to the GPU path renderer.
-        // Overlap only shows through translucent ink, so opaque pens lose
-        // nothing. Never saved - see [storedFamilyOf].
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private val penMesh by lazy {
-            withSelfOverlap(pen, SelfOverlap.ANY)
-        }
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private val pressurePenMesh by lazy {
-            withSelfOverlap(pressurePen, SelfOverlap.ANY)
-        }
-
-        /**
-         * The mesh-rendered twin of a saved family whose ink fills its outline
-         * (DISCARD), or null for any other family. Not only the two pens: a
-         * pen given a nib angle, the fountain pen, the calligraphy nib and the
-         * oil brush fill their outlines too, and an outline that doubles back
-         * on itself in a quick scribble fills the loops it makes - the black
-         * wedges in fast circles. The twin is the same tip with an overlap the
-         * mesh renderer draws as the ink actually went.
-         */
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        fun meshFamilyOf(family: BrushFamily): BrushFamily? = when (family) {
-            pen -> penMesh
-            pressurePen -> pressurePenMesh
-            else -> synchronized(meshTwinsByFamily) {
-                meshTwinsByFamily[family]?.let { return@synchronized it.takeIf { twin -> twin !== family } }
-                val fills = family.coats.isNotEmpty() && family.coats.all { coat ->
-                    coat.paintPreferences.isNotEmpty() && coat.paintPreferences.all { it.selfOverlap == SelfOverlap.DISCARD }
-                }
-                val twin = if (fills) withAllSelfOverlap(family, SelfOverlap.ANY) else family
-                if (meshTwinsByFamily.size > MAX_MESH_TWIN_FAMILIES) { meshTwinsByFamily.clear(); storedByTwin.clear() }
-                meshTwinsByFamily[family] = twin
-                if (twin !== family) storedByTwin[twin] = family
-                twin.takeIf { it !== family }
-            }
-        }
-
-        /** Undo [meshFamilyOf], so notes on disk keep the families they always had. */
-        fun storedFamilyOf(family: BrushFamily): BrushFamily = when (family) {
-            penMesh -> pen
-            pressurePenMesh -> pressurePen
-            else -> synchronized(meshTwinsByFamily) { storedByTwin[family] } ?: family
-        }
-
-        private val meshTwinsByFamily = HashMap<BrushFamily, BrushFamily>()
-        private val storedByTwin = HashMap<BrushFamily, BrushFamily>()
-        private const val MAX_MESH_TWIN_FAMILIES = 256
-
-        /** [family] with every coat's paints drawn at [overlap]. */
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private fun withAllSelfOverlap(family: BrushFamily, overlap: SelfOverlap): BrushFamily {
-            val coats = family.coats.map { coat ->
-                coat.copy(paintPreferences = coat.paintPreferences.map { BrushPaint(it.textureLayers, it.colorFunctions, overlap) })
-            }
-            return runCatching { family.copy(coats = coats) }.getOrDefault(family)
-        }
-        /** Graphite through paper tooth, answering pressure and tilt. See [PencilBrushes]. */
-        private val pencil by lazy { PencilBrushes.graphite }
-
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private val dashed by lazy { StockBrushes.dashedLine() }
-
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private val dotted by lazy {
-            val stock = StockBrushes.dashedLine()
-            val coat = stock.coats.first()
-            stock.copy(coat = coat.copy(tip = coat.tip.copy(
-                scaleX = 0.34f,
-                scaleY = 0.34f,
-                cornerRounding = 1f,
-                particleGapDistanceScale = 1.65f,
-            )))
-        }
-
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private val dashDot by lazy {
-            val stock = StockBrushes.dashedLine()
-            val coat = stock.coats.first()
-            // A tighter, shorter secondary rhythm keeps this visibly distinct
-            // from both round dots and the regular long-dash stock brush while
-            // retaining one mesh/one history entry.
-            stock.copy(coat = coat.copy(tip = coat.tip.copy(
-                scaleX = 0.62f,
-                scaleY = 0.62f,
-                cornerRounding = 1f,
-                particleGapDistanceScale = 2.8f,
-            )))
-        }
-
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private fun nib(
-            stock: BrushFamily, id: String, scaleY: Float, rotation: Float, rounding: Float, overlap: SelfOverlap,
-        ): BrushFamily {
-            val coat = stock.coats.first()
-            return withSelfOverlap(stock.copy(coat = coat.copy(tip = coat.tip.copy(
-                scaleX = 1f, scaleY = scaleY, cornerRounding = rounding,
-                slantDegrees = 0f, pinch = 0f, rotationDegrees = rotation,
-            ))), overlap).copy(clientBrushFamilyId = id)
-        }
-
-        private val fountain by lazy {
-            nib(StockBrushes.pressurePen(), "notesis.fountain", 0.55f, -30f, 0.8f, SelfOverlap.DISCARD)
-        }
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private val speedFountain by lazy {
-            val base = nib(StockBrushes.pressurePen(), "notesis.fountain.speed", 0.55f, -30f, 0.8f, SelfOverlap.DISCARD)
-            val coat = base.coats.first()
-            base.copy(coat = coat.copy(tip = coat.tip.copy(
-                behaviors = coat.tip.behaviors + PencilBrushes.speedThinning(),
-            )))
-        }
-        private val calligraphy by lazy {
-            nib(StockBrushes.marker(), "notesis.calligraphy", 0.18f, -45f, 0.25f, SelfOverlap.DISCARD)
-        }
-        private val watercolor by lazy {
-            nib(StockBrushes.pressurePen(), "notesis.watercolor", 1f, 0f, 1f, SelfOverlap.ACCUMULATE)
-        }
-        private val oil by lazy {
-            nib(StockBrushes.pressurePen(), "notesis.oil", 0.8f, 0f, 0.3f, SelfOverlap.DISCARD)
-        }
-
-        /**
-         * A centred round marker with merged self-overlap keeps a highlighter
-         * aligned to the pen and avoids dark seams where it crosses itself.
-         */
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private val highlighter by lazy {
-            // The stock chisel brush carries an offset tip. A centred marker
-            // tip keeps the committed line under the stylus at every angle.
-            val stock = StockBrushes.marker()
-            val coat = stock.coats.first()
-            merged(
-                stock.copy(
-                    coat = coat.copy(
-                        tip = coat.tip.copy(
-                            scaleX = 1f,
-                            scaleY = 1f,
-                            cornerRounding = 1f,
-                            slantDegrees = 0f,
-                            pinch = 0f,
-                            rotationDegrees = 0f,
-                        ),
-                    ),
-                ),
-            ).copy(clientBrushFamilyId = "notesis.highlighter")
-        }
-
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private val masking by lazy { merged(StockBrushes.marker()).copy(clientBrushFamilyId = "notesis.mask") }
-
-        /**
-         * One stroke that doubles back over itself is still one stroke, so the
-         * overlap is drawn once. Without this a highlighter darkens wherever the
-         * hand crossed its own line, and tape shows every seam - the ink library
-         * calls it self overlap, and DISCARD is the "merge" of the two options.
-         */
-        private fun merged(family: BrushFamily): BrushFamily =
-            withSelfOverlap(family, SelfOverlap.DISCARD)
-
-        @OptIn(ExperimentalInkCustomBrushApi::class)
-        private fun withSelfOverlap(family: BrushFamily, overlap: SelfOverlap): BrushFamily {
-            val coat = family.coats.firstOrNull() ?: return family
-            val paints = coat.paintPreferences.map { paint ->
-                BrushPaint(paint.textureLayers, paint.colorFunctions, overlap)
-            }
-            if (paints.isEmpty()) return family
-            return family.copy(coat = coat.copy(paintPreferences = paints))
-        }
-
-        /** Reverse lookup for reload: an erased stroke was never saved. */
-        fun ofBrushFamily(family: BrushFamily): Tool = when (family) {
-            highlighter -> HIGHLIGHTER
-            masking -> MASK
-            pressurePen, pressurePenMesh -> PRESSURE_PEN
-            pencil -> PENCIL
-            dotted -> DOTTED
-            dashed -> DASHED
-            dashDot -> DASH_DOT
-            fountain -> FOUNTAIN
-            calligraphy -> CALLIGRAPHY
-            watercolor -> WATERCOLOR
-            oil -> OIL
-            PencilBrushes.stamp -> STAMP
-            PencilBrushes.bubble -> BUBBLE
-            PencilBrushes.spray -> SPRAY
-            speedFountain -> SPEED_FOUNTAIN
-            PencilBrushes.soft -> SOFT_PENCIL
-            vanishing -> VANISHING_PEN
-            else -> ofAngled(family) ?: if (PencilBrushes.isGraphite(family)) PENCIL else PEN
-        }
-    }
-}
-
-private fun Tool.isFreehandPen(): Boolean =
-    this == Tool.PEN || this == Tool.PRESSURE_PEN || this == Tool.PENCIL || this == Tool.FOUNTAIN ||
-        this == Tool.CALLIGRAPHY || this == Tool.WATERCOLOR || this == Tool.OIL || this == Tool.SPEED_FOUNTAIN ||
-        this == Tool.VANISHING_PEN || isDabbed()
-
-/**
- * Where attachment [at]'s tab is on [page], in page units, at [unit] page units
- * to a dp: out from the page's right edge, one under another from near its
- * top, the same size on screen at any zoom.
- */
-internal fun attachmentTab(page: Page, at: Int, unit: Float, out: RectF) {
-    val top = (ATTACHMENT_TAB_TOP_DP + at * (ATTACHMENT_TAB_HEIGHT_DP + ATTACHMENT_TAB_GAP_DP)) * unit
-    out.set(page.width, top, page.width + ATTACHMENT_TAB_WIDTH_DP * unit, top + ATTACHMENT_TAB_HEIGHT_DP * unit)
-}
-
-private const val ATTACHMENT_TAB_TOP_DP = 40f
-private const val ATTACHMENT_TAB_WIDTH_DP = 22f
-private const val ATTACHMENT_TAB_HEIGHT_DP = 40f
-private const val ATTACHMENT_TAB_GAP_DP = 8f
-private const val ATTACHMENT_TAB_CORNER_DP = 8f
-/** How far past a tab a touch still counts as on it. */
-private const val ATTACHMENT_TAB_REACH_DP = 6f
-private const val ATTACHMENT_PAGE_COLOR = 0xFFF5A623.toInt()
-
-/** A comment in the margin, in page units: its words, its box, and the line back to its place. */
-private const val MEMO_TEXT = 22f
-private const val MEMO_PAD = 14f
-private const val MEMO_GAP = 16f
-private const val MEMO_TOP = 24f
-private const val MEMO_CORNER = 10f
-private const val MEMO_DOT = 6f
-private const val MEMO_ELBOW = 24f
-private const val MEMO_MAX_LINES = 12
-private const val MEMO_INK = 0xFF3A3324.toInt()
-private const val MEMO_PAPER = 0xFFFFF6D5.toInt()
-private const val MEMO_LINE = 0xFFE0A93B.toInt()
-private const val ATTACHMENT_COMMENT_COLOR = 0xFF3B82F6.toInt()
-
-/**
- * Whether a round, solid head ahead of the line - the softened prediction, the
- * sub-frame lead - looks like the line it leads. Not for a cut nib, whose line
- * is thin across and broad down while the head was a full-width round blob at
- * the tip, nor for graphite, pale and grainy where the head was solid.
- */
-private fun Tool.takesRoundHead(): Boolean = !hasNib() && this != Tool.PENCIL
-
-/**
- * Drawn as scattered particles rather than one line. A line pattern would
- * replace the look outright, and the solid predicted head would show as a
- * plain line ahead of the dabs, so neither applies to these.
- */
-internal fun Tool.isDabbed(): Boolean =
-    this == Tool.STAMP || this == Tool.BUBBLE || this == Tool.SPRAY || this == Tool.SOFT_PENCIL
-
-/**
- * What the pen just did in reading (gesture) mode, in screen pixels: the
- * path a drag took, and a ring where a tap with the button landed. A fixed
- * ring of samples that age out
- * after [LIFE_MS], so the trail follows the pen and fades behind it without
- * ever touching the page or its history.
- */
-/**
- * Which of three page nodes to record the page into: the one last recorded,
- * unless the glass holds it ([held0], [held1], -1 for none), and then the
- * first it holds neither of. [follow] records into the node the glass took
- * last ([held0]), so the glass sees the page move.
- */
-internal fun pageNodeToRecord(live: Int, held0: Int, held1: Int, follow: Boolean): Int {
-    if (follow) return if (held0 >= 0) held0 else live
-    if (live != held0 && live != held1) return live
-    var target = 0
-    while (target == held0 || target == held1) target++
-    return target
-}
-
-private class GestureTrailView(context: Context) : View(context) {
-    private val xs = FloatArray(CAPACITY)
-    private val ys = FloatArray(CAPACITY)
-    private val times = LongArray(CAPACITY)
-    /** Whether each sample starts a stroke: no line is drawn into it from the one before. */
-    private val breaks = BooleanArray(CAPACITY)
-    private var start = 0
-    private var count = 0
-    private var touching = false
-
-    /** A fading line behind the pen; off, only the dot where the pen is. */
-    var trail = true
-    private val density = resources.displayMetrics.density
-    private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFF3B30.toInt()
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val core = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFFE0DC.toInt()
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFF3B30.toInt() }
-    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private var tapX = 0f
-    private var tapY = 0f
-    private var tapTime = Long.MIN_VALUE
-
-    /** The trail's colour: a glow of it, with a pale core. */
-    fun tint(color: Int) {
-        glow.color = color
-        dot.color = color
-        ring.color = color
-        core.color = blend(color, 0xFFFFFFFF.toInt(), 0.78f)
-    }
-
-    /** A ring spreading from where a tap landed, so the tap shows where it was. */
-    fun tapAt(x: Float, y: Float, time: Long) {
-        tapX = x
-        tapY = y
-        tapTime = time
-        postInvalidateOnAnimation()
-    }
-
-    private fun blend(a: Int, b: Int, t: Float): Int {
-        fun ch(shift: Int) = (((a shr shift) and 0xFF) * (1 - t) + ((b shr shift) and 0xFF) * t).toInt() shl shift
-        return -0x1000000 or ch(16) or ch(8) or ch(0)
-    }
-
-    init {
-        setWillNotDraw(false)
-    }
-
-    fun add(x: Float, y: Float, time: Long, down: Boolean, startsStroke: Boolean = false) {
-        touching = down
-        if (count == CAPACITY) {
-            start = (start + 1) % CAPACITY
-            count--
-        }
-        val at = (start + count) % CAPACITY
-        xs[at] = x
-        ys[at] = y
-        times[at] = time
-        breaks[at] = startsStroke
-        count++
-        postInvalidateOnAnimation()
-    }
-
-    fun lift() {
-        touching = false
-        postInvalidateOnAnimation()
-    }
-
-    fun clear() {
-        count = 0
-        touching = false
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        // Event times share this clock.
-        val now = SystemClock.uptimeMillis()
-        while (count > 0 && now - times[start] > LIFE_MS) {
-            start = (start + 1) % CAPACITY
-            count--
-        }
-        val tapAge = now - tapTime
-        val tapping = tapTime != Long.MIN_VALUE && tapAge in 0..TAP_LIFE_MS
-        if (tapping) {
-            val t = tapAge.toFloat() / TAP_LIFE_MS
-            ring.alpha = (220 * (1f - t)).toInt()
-            ring.strokeWidth = 2.5f * density
-            canvas.drawCircle(tapX, tapY, (10f + 22f * t) * density, ring)
-            dot.alpha = (200 * (1f - t)).toInt()
-            canvas.drawCircle(tapX, tapY, 4f * density, dot)
-            dot.alpha = 255
-        }
-        if (count == 0) {
-            if (tapping) postInvalidateOnAnimation()
-            return
-        }
-        for (i in 1 until count) {
-            if (!trail) break
-            val a = (start + i - 1) % CAPACITY
-            val b = (start + i) % CAPACITY
-            // A new stroke is not joined to the last one's end.
-            if (breaks[b]) continue
-            val fade = (1f - (now - times[b]).toFloat() / LIFE_MS).coerceIn(0f, 1f)
-            glow.alpha = (110 * fade).toInt()
-            glow.strokeWidth = 12f * density * (0.35f + 0.65f * fade)
-            canvas.drawLine(xs[a], ys[a], xs[b], ys[b], glow)
-            core.alpha = (255 * fade).toInt()
-            core.strokeWidth = 3f * density * (0.35f + 0.65f * fade)
-            canvas.drawLine(xs[a], ys[a], xs[b], ys[b], core)
-        }
-        if (touching) {
-            val head = (start + count - 1) % CAPACITY
-            canvas.drawCircle(xs[head], ys[head], 6f * density, dot)
-        }
-        postInvalidateOnAnimation()
-    }
-
-    private companion object {
-        const val CAPACITY = 512
-        const val LIFE_MS = 650L
-        const val TAP_LIFE_MS = 600L
-    }
-}
-
-/**
- * A tiny, allocation-free visual cap over the platform's transient prediction.
- *
- * The predicted geometry itself still belongs to [InProgressStrokesView] and
- * is replaced by the next real event. This view only softens the last few
- * pixels of a fast predicted tip with two translucent antialiased strokes. It
- * never uses a blur mask and never participates in committed stroke geometry.
- */
-private class PredictionHeadView(context: Context) : View(context) {
-    private val outer = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-    }
-    private val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-    }
-    private var startX = 0f
-    private var startY = 0f
-    private var endX = 0f
-    private var endY = 0f
-    private var visibleHead = false
-    private val box = IntArray(4)
-    private val hide = Runnable {
-        if (visibleHead) {
-            visibleHead = false
-            postInvalidateOnAnimation()
-        }
-    }
-
-    init {
-        setWillNotDraw(false)
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-    }
-
-    fun show(
-        realX: Float,
-        realY: Float,
-        predictedX: Float,
-        predictedY: Float,
-        colorArgb: Int,
-        widthPx: Float,
-    ) {
-        val dx = predictedX - realX
-        val dy = predictedY - realY
-        val length = hypot(dx, dy)
-        if (length < MIN_LENGTH_PX || !length.isFinite()) {
-            clear()
-            return
-        }
-        val density = resources.displayMetrics.density
-        val cap = maxOf(widthPx * 2.2f, density * MIN_CAP_DP)
-            .coerceAtMost(density * MAX_LENGTH_DP)
-        val shown = minOf(length, cap)
-        startX = predictedX - dx * shown / length
-        startY = predictedY - dy * shown / length
-        endX = predictedX
-        endY = predictedY
-
-        val sourceAlpha = Color.alpha(colorArgb)
-        outer.color = Color.argb(sourceAlpha * OUTER_ALPHA / 255,
-            Color.red(colorArgb), Color.green(colorArgb), Color.blue(colorArgb))
-        inner.color = Color.argb(sourceAlpha * INNER_ALPHA / 255,
-            Color.red(colorArgb), Color.green(colorArgb), Color.blue(colorArgb))
-        outer.strokeWidth = maxOf(1f, widthPx * 1.45f)
-        inner.strokeWidth = maxOf(1f, widthPx * 0.72f)
-        // Only the head's own box is redrawn per pen frame, not the window; see placeOver.
-        val host = parent as? View
-        if (host != null && host.width > 0) {
-            if (!overlayBounds(startX, startY, endX, endY, outer.strokeWidth / 2f + EDGE_PX,
-                    host.width, host.height, box)) {
-                clear()
-                return
-            }
-            placeOver(box)
-        }
-        visibleHead = true
-        removeCallbacks(hide)
-        postDelayed(hide, MAX_LIFETIME_MS)
-        postInvalidateOnAnimation()
-    }
-
-    fun clear() {
-        removeCallbacks(hide)
-        if (!visibleHead) return
-        visibleHead = false
-        postInvalidateOnAnimation()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        if (!visibleHead) return
-        overlayOrigin(canvas)
-        canvas.drawLine(startX, startY, endX, endY, outer)
-        canvas.drawLine(startX, startY, endX, endY, inner)
-    }
-
-    private companion object {
-        const val MIN_LENGTH_PX = 1.25f
-        /** Antialiasing past the round cap. */
-        const val EDGE_PX = 2f
-        const val MIN_CAP_DP = 4f
-        const val MAX_LENGTH_DP = 12f
-        const val MAX_LIFETIME_MS = 24L
-        const val OUTER_ALPHA = 28
-        const val INNER_ALPHA = 48
-    }
-}
 
 /**
  * The note surface: pages stacked down a document, committed ink drawn beneath a
@@ -1204,9 +98,9 @@ class InkCanvasView @JvmOverloads constructor(
 
     /** A pen stroke held still at its end for [CIRCLE_HOLD_MS] becomes the shape it looks like. */
     var holdToDraw: Boolean = true
-    private var holdTracking = false
+    internal var holdTracking = false
     /** Set at pen-up when the hold was long enough; the commit that follows reads and clears it. */
-    private var recognizeOnFinish = false
+    internal var recognizeOnFinish = false
     var axisSnapEnabled: Boolean = true
 
     /** How round a polygon shape's corners are drawn, in page units; 0 is sharp. */
@@ -1221,8 +115,8 @@ class InkCanvasView @JvmOverloads constructor(
 
     /** The graphite pencil's density, [GRAPHITE_DENSITY_MIN]-[GRAPHITE_DENSITY_MAX]; null for the default. */
     var pencilDensity: Int? = null
-    private var playbackPage = -1
-    private var playbackStrokeCount: Int? = null
+    internal var playbackPage = -1
+    internal var playbackStrokeCount: Int? = null
 
     fun beginPagePlayback(pageIndex: Int): Int {
         val page = document.pages.getOrNull(pageIndex) ?: return 0
@@ -1268,7 +162,7 @@ class InkCanvasView @JvmOverloads constructor(
      * built twice. Only the self-overlap differs between the two families, and
      * the twin is used for opaque ink alone, where overlap does not show.
      */
-    private fun meshTwinOf(stroke: Stroke): Stroke? {
+    internal fun meshTwinOf(stroke: Stroke): Stroke? {
         val brush = screenBrush(stroke.brush)
         if (brush === stroke.brush) return null
         return runCatching { Stroke(brush, stroke.inputs, stroke.shape) }.getOrElse { stroke.copy(brush) }
@@ -1278,10 +172,10 @@ class InkCanvasView @JvmOverloads constructor(
      * Twin brushes by the brush they stand for. A page of one pen shares one
      * Brush, so this turns a native copy per stroke into one per pen.
      */
-    private val screenBrushes = IdentityHashMap<Brush, Brush>()
+    internal val screenBrushes = IdentityHashMap<Brush, Brush>()
 
     /** The brush Ink should draw [brush] with on screen; see [meshInk]. */
-    private fun screenBrush(brush: Brush): Brush {
+    internal fun screenBrush(brush: Brush): Brush {
         if (!meshInk || Color.alpha(brush.colorIntArgb) != 255) return brush
         synchronized(screenBrushes) { screenBrushes[brush]?.let { return it } }
         val family = Tool.meshFamilyOf(brush.family)
@@ -1354,21 +248,21 @@ class InkCanvasView @JvmOverloads constructor(
     var edgeTapActions: IntArray = IntArray(3) { DEFAULT_EDGE_TAPS[it] }
     /** Called with the action a run of edge taps asked for; the host does it. */
     var onEdgeAction: ((Int) -> Unit)? = null
-    private var edgeTaps = 0
-    private var edgeTapTime = 0L
-    private val edgeTapsDone = Runnable { fireEdgeTaps() }
+    internal var edgeTaps = 0
+    internal var edgeTapTime = 0L
+    internal val edgeTapsDone = Runnable { fireEdgeTaps() }
     /** Off, three fingers on the page do nothing: no tap action, no reference panel, no turning. */
     var threeFingerGestures: Boolean = true
     /** A finger held still on the page; null leaves long presses alone. */
     var onLongPressCanvas: ((Float, Float) -> Unit)? = null
-    private var fingerDrawing = false
-    private val fingerLongPress = Runnable {
+    internal var fingerDrawing = false
+    internal val fingerLongPress = Runnable {
         if (gestureMaxPointers == 1 && gestureMoved < TAP_SLOP_PX) {
             onLongPressCanvas?.invoke(lastFocusX, lastFocusY)
             longPressFired = true
         }
     }
-    private var longPressFired = false
+    internal var longPressFired = false
 
     /** The note this view shows, for links it makes to its own pages; blank when not known. */
     var noteId: String = ""
@@ -1387,7 +281,7 @@ class InkCanvasView @JvmOverloads constructor(
 
     /** The lasso is a rectangle from where the pen landed to where it is. */
     var lassoRect: Boolean = false
-    private val lassoCorner = FloatArray(2)
+    internal val lassoCorner = FloatArray(2)
 
     /**
      * How the page is coloured on screen: [PAGE_TONE_NORMAL], [PAGE_TONE_SEPIA]
@@ -1403,21 +297,21 @@ class InkCanvasView @JvmOverloads constructor(
             wetToneMatrix = pageToneMatrix(value)
             dry.invalidate()
         }
-    private val pageTonePaint = Paint()
+    internal val pageTonePaint = Paint()
     /**
      * The same tone as a matrix, for ink that is not drawn inside the page:
      * wet ink lives on a front-buffered surface the page's colour filter never
      * reaches, so its brush colour is put through this instead; see [wetInkArgb].
      */
-    private var wetToneMatrix: FloatArray? = null
+    internal var wetToneMatrix: FloatArray? = null
     /** An eraser gesture with the eraser tool has ended. */
     var onEraseFinished: (() -> Unit)? = null
 
     /** The page is scrolled as far as it goes toward its end. */
-    private var atDocumentEnd = false
+    internal var atDocumentEnd = false
     /** How far a finger has pulled on past the end, in screen pixels. */
-    private var pullPastEnd = 0f
-    private var pullArmed = false
+    internal var pullPastEnd = 0f
+    internal var pullArmed = false
     /** A pull past the last page is far enough to add one (true), or let go (false). */
     var onPullForPage: ((Boolean) -> Unit)? = null
 
@@ -1426,19 +320,19 @@ class InkCanvasView @JvmOverloads constructor(
     /** A link to another note was followed: its id and the page index to open at. */
     var onOpenNoteLink: ((String, Int) -> Unit)? = null
     /** Pages left by following a link, newest last, for going back. */
-    private val linkBackStack = ArrayList<Int>()
-    private val MAX_BACK_STEPS = 5
+    internal val linkBackStack = ArrayList<Int>()
+    internal val MAX_BACK_STEPS = 5
     /** Whether there is somewhere to go back to; called after every jump and return. */
     var onLinkBackChanged: ((Boolean) -> Unit)? = null
 
     /** Where the dragged selection caught, in page units, or NaN; drawn as guides. */
-    private var guideX = Float.NaN
-    private var guideY = Float.NaN
+    internal var guideX = Float.NaN
+    internal var guideY = Float.NaN
     /** Evenly spaced, the neighbours' near edges either side (NaN where none): drawn as the gaps it matched. */
-    private val spacingX = floatArrayOf(Float.NaN, Float.NaN)
-    private val spacingY = floatArrayOf(Float.NaN, Float.NaN)
+    internal val spacingX = floatArrayOf(Float.NaN, Float.NaN)
+    internal val spacingY = floatArrayOf(Float.NaN, Float.NaN)
     /** What this drag can catch on, gathered once when it starts rather than on every move. */
-    private var snapCache: SnapGuides? = null
+    internal var snapCache: SnapGuides? = null
 
     /**
      * Reading rather than writing: the pen selects PDF text by dragging, the
@@ -1463,13 +357,13 @@ class InkCanvasView @JvmOverloads constructor(
         }
 
     /** Corners of the polygon being tapped out, in page units of [polyPage]. */
-    private val polyPoints = ArrayList<FloatArray>()
-    private var polyPage = -1
+    internal val polyPoints = ArrayList<FloatArray>()
+    internal var polyPage = -1
 
     /** A shape's corner being dragged: which inputs sit there, and the stroke before the drag. */
-    private var vertexInputs: IntArray? = null
-    private var vertexOriginal: Stroke? = null
-    private var vertexCurrent: Stroke? = null
+    internal var vertexInputs: IntArray? = null
+    internal var vertexOriginal: Stroke? = null
+    internal var vertexCurrent: Stroke? = null
 
     /** Pictures can be picked up, moved and resized while this is on. */
     var imageMode: Boolean = false
@@ -1477,7 +371,7 @@ class InkCanvasView @JvmOverloads constructor(
     /** The pen drags out a rectangle and what is inside it comes back rendered. */
     var textMode: Boolean = false
     var onTextRequested: ((Int, Float, Float) -> Unit)? = null
-    private var pendingTextPlacement: Triple<Int, Float, Float>? = null
+    internal var pendingTextPlacement: Triple<Int, Float, Float>? = null
     var captureMode: Boolean = false
 
     /**
@@ -1550,6 +444,28 @@ class InkCanvasView @JvmOverloads constructor(
     var onCloseReference: (() -> Unit)? = null
 
 
+    /** Optional workspace overlay drawn in page-local units (collaborators, comments, domain objects). */
+    var onDrawPageWorkspaceOverlay: ((Canvas, Page, Int, Float) -> Unit)? = null
+
+    /** Smoothly frames the requested page-local rectangle on screen (used by minimap, bookmarks, follow & presentation). */
+    fun jumpToViewport(pageIndex: Int, left: Float, top: Float, right: Float, bottom: Float) {
+        val page = document.pages.getOrNull(pageIndex) ?: return
+        if (width <= 0 || height <= 0) {
+            scrollToPage(pageIndex)
+            return
+        }
+        val boxW = (right - left).coerceAtLeast(40f)
+        val boxH = (bottom - top).coerceAtLeast(40f)
+        val targetScale = min(width / boxW, height / boxH).coerceIn(MIN_SCALE, maxScale())
+        val cx = document.leftOf(pageIndex) + (left + right) * 0.5f
+        val cy = document.topOf(pageIndex) + (top + bottom) * 0.5f
+        documentToScreen.reset()
+        documentToScreen.postScale(targetScale, targetScale)
+        documentToScreen.postTranslate(width * 0.5f - cx * targetScale, height * 0.5f - cy * targetScale)
+        currentPage = pageIndex
+        onTransformChanged()
+    }
+
     /** Fired when a picture is picked up or let go, so the host can offer actions. */
     var onImageSelected: ((Boolean) -> Unit)? = null
 
@@ -1580,6 +496,13 @@ class InkCanvasView @JvmOverloads constructor(
 
     /** Whether chrome needs the previous page node to stay unchanged. Read only on the UI thread. */
     internal var holdGlassBackdrop: () -> Boolean = { false }
+    /** True while a glass skin is active and sampling the page; false skips the intermediate page RenderNode. */
+    internal var glassBackdropActive: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) dry.clearGlassHold()
+        }
 
     /**
      * Whether the tip is drawn ahead of the pen.
@@ -1645,14 +568,14 @@ class InkCanvasView @JvmOverloads constructor(
     var deferDetail: Boolean = true
 
     /** True between the second finger going down and the pinch ending. */
-    private var zooming = false
+    internal var zooming = false
     /** True while fingers own the viewport, including a one-finger pan. */
-    private var viewportInteracting = false
+    internal var viewportInteracting = false
     /** A three-finger gesture must never leak into the two-finger scaler. */
-    private var suppressScaleUntilGestureEnd = false
+    internal var suppressScaleUntilGestureEnd = false
 
     /** Whether detail work should be held off right now. */
-    private fun holdingDetail(): Boolean = shouldDeferDetail(
+    internal fun holdingDetail(): Boolean = shouldDeferDetail(
         deferDetail,
         viewportInteracting,
         zooming,
@@ -1679,7 +602,7 @@ class InkCanvasView @JvmOverloads constructor(
      * magnification on a phone, a portrait tablet and a landscape one - it was
      * eight, and that is barely 350% across a landscape screen.
      */
-    private fun maxScale(): Float =
+    internal fun maxScale(): Float =
         if (fitScale > 0f) fitScale * MAX_ZOOM else MAX_CANVAS_SCALE
 
     /** Fired when the page under the middle of the screen changes. */
@@ -1694,10 +617,10 @@ class InkCanvasView @JvmOverloads constructor(
     var onZoomChanged: ((Float) -> Unit)? = null
 
     /** The scale fit-to-width last chose; the denominator of that multiple. */
-    private var fitScale = 0f
-    private var reportedZoom = 0f
+    internal var fitScale = 0f
+    internal var reportedZoom = 0f
     /** Keeps the Compose host from recomposing faster than its zoom label can be read. */
-    private var lastZoomReportNanos = 0L
+    internal var lastZoomReportNanos = 0L
 
     /** Fired when PDF text gets selected or cleared, so the host can offer actions. */
     var onSelectionChanged: ((PdfSelection?) -> Unit)? = null
@@ -1721,8 +644,8 @@ class InkCanvasView @JvmOverloads constructor(
     internal class NativeSource(val meshFile: java.io.File, val stamp: Long, val revision: Long, val meshRevision: Long)
 
     /** Pages whose cache holds exactly their strokes as they are now; main thread only. */
-    private val nativeReady = IdentityHashMap<Page, NativeSource>()
-    private val nativePending: MutableSet<Page> = Collections.newSetFromMap(IdentityHashMap())
+    internal val nativeReady = IdentityHashMap<Page, NativeSource>()
+    internal val nativePending: MutableSet<Page> = Collections.newSetFromMap(IdentityHashMap())
 
     /** The cache a tile of [page] may be drawn from, while the page is still what it was made from. */
     internal fun nativeSourceOf(page: Page): NativeSource? {
@@ -1739,7 +662,7 @@ class InkCanvasView @JvmOverloads constructor(
      * once its strokes are read and match its file: a page with unsaved
      * changes waits for its next reading.
      */
-    private fun scheduleNativeCache(page: Page) {
+    internal fun scheduleNativeCache(page: Page) {
         if (!NativeInk.usable() || page === document.board || !page.loaded || page.dirty) return
         val file = pageFileOf?.invoke(page) ?: return
         if (!nativePending.add(page)) return
@@ -1761,16 +684,16 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Pictures standing in for pages whose ink is still being built; UI thread only. */
-    private val pagePictures = HashMap<String, PageStandIn>()
-    private class PageStandIn(val bitmap: Bitmap) {
+    internal val pagePictures = HashMap<String, PageStandIn>()
+    internal class PageStandIn(val bitmap: Bitmap) {
         /** When the page's real ink was first seen to be in, and its revision then; 0 until it is. */
         var loadedAt = 0L
         var revision = 0L
     }
-    private var opening: NoteOpenClock.Opening? = null
+    internal var opening: NoteOpenClock.Opening? = null
 
     /** Asks for the kept pictures of the pages a note opens on, off the UI thread. */
-    private fun requestPagePictures(document: Document, around: Int) {
+    internal fun requestPagePictures(document: Document, around: Int) {
         pagePictures.clear()
         standInsAsked.clear()
         val loader = pagePictureLoader ?: return
@@ -1794,10 +717,10 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Pages whose kept picture was asked for this opening, so each is read from disk once. */
-    private val standInsAsked = HashSet<String>()
+    internal val standInsAsked = HashSet<String>()
 
     /** Reads the kept pictures of [pages] off the UI thread, to stand in until their ink is drawn. */
-    private fun requestStandIns(pages: List<Page>) {
+    internal fun requestStandIns(pages: List<Page>) {
         val loader = pagePictureLoader ?: return
         val wanted = pages.filter { !it.loaded && it.id !in pagePictures && standInsAsked.add(it.id) }
         if (wanted.isEmpty()) return
@@ -1824,7 +747,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** [page] drawn from its mesh cache, its longer side at most [NATIVE_STAND_IN_PX]; null when there is no fresh cache. */
-    private fun cachedPicture(page: Page, file: java.io.File, sharpness: Float): Bitmap? {
+    internal fun cachedPicture(page: Page, file: java.io.File, sharpness: Float): Bitmap? {
         val mesh = NativeInk.meshFileFor(file)
         if (!mesh.isFile || page.width <= 0f || page.height <= 0f) return null
         val scale = minOf(sharpness, NATIVE_STAND_IN_PX / maxOf(page.width, page.height))
@@ -1862,14 +785,14 @@ class InkCanvasView @JvmOverloads constructor(
     var document: Document = Document(mutableListOf(Page()))
         private set
 
-    private var pdf: PdfSource? = null
+    internal var pdf: PdfSource? = null
 
-    private val wet = InProgressStrokesView(context)
-    private val compatWet = CompatWetInkView(context)
-    private val compatStages = WetStageListener { geometry, lock, draw, area ->
+    internal val wet = InProgressStrokesView(context)
+    internal val compatWet = CompatWetInkView(context)
+    internal val compatStages = WetStageListener { geometry, lock, draw, area ->
         latency.addWetStages(geometry, lock, draw, area)
     }
-    private var compatWetStrokeId: InProgressStrokeId? = null
+    internal var compatWetStrokeId: InProgressStrokeId? = null
 
     /**
      * Also draw the stroke being written on a surface of its own, for tablets
@@ -1925,12 +848,12 @@ class InkCanvasView @JvmOverloads constructor(
             // A turned screen shows parts of the page an upright one did not.
             scheduleRefine()
         }
-    private val layoutToScreen = Matrix()
-    private val screenToLayout = Matrix()
-    private val wetTransform = Matrix()
-    private val rotationCorners = FloatArray(8)
+    internal val layoutToScreen = Matrix()
+    internal val screenToLayout = Matrix()
+    internal val wetTransform = Matrix()
+    internal val rotationCorners = FloatArray(8)
 
-    private fun updateRotation() {
+    internal fun updateRotation() {
         layoutToScreen.setRotate(viewRotation, width / 2f, height / 2f)
         layoutToScreen.invert(screenToLayout)
         // Turned, the children draw past their own edges into the corners.
@@ -1938,7 +861,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** The part of the layout frame that is on screen, as the box round it: [left, top, right, bottom]. */
-    private fun layoutViewport(out: FloatArray) {
+    internal fun layoutViewport(out: FloatArray) {
         if (viewRotation == 0f) {
             out[0] = 0f; out[1] = 0f; out[2] = width.toFloat(); out[3] = height.toFloat()
             return
@@ -1957,13 +880,13 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** [event], in the layout frame, back in the screen's frame for the wet layer. Recycle it when not the same. */
-    private fun wetEvent(event: MotionEvent): MotionEvent {
+    internal fun wetEvent(event: MotionEvent): MotionEvent {
         if (viewRotation == 0f) return event
         return mappedEvent(event, layoutToScreen)
     }
 
-    private var mappedProperties = emptyArray<MotionEvent.PointerProperties>()
-    private var mappedCoordinates = emptyArray<MotionEvent.PointerCoords>()
+    internal var mappedProperties = emptyArray<MotionEvent.PointerProperties>()
+    internal var mappedCoordinates = emptyArray<MotionEvent.PointerCoords>()
 
     /**
      * A new event with every sample of [event] passed through [matrix], baked
@@ -1976,7 +899,7 @@ class InkCanvasView @JvmOverloads constructor(
      * (raw = turned), it extrapolated across the jump between the two frames:
      * the long straight line that shot off the pen on a turned note.
      */
-    private fun mappedEvent(event: MotionEvent, matrix: Matrix): MotionEvent {
+    internal fun mappedEvent(event: MotionEvent, matrix: Matrix): MotionEvent {
         val turned = MotionEvent.obtain(event)
         turned.transform(matrix)
         try {
@@ -2024,7 +947,7 @@ class InkCanvasView @JvmOverloads constructor(
         }
     }
 
-    private inline fun <T> withWetEvent(event: MotionEvent, block: (MotionEvent) -> T): T {
+    internal inline fun <T> withWetEvent(event: MotionEvent, block: (MotionEvent) -> T): T {
         val screen = wetEvent(event)
         try {
             return block(screen)
@@ -2034,7 +957,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** [toPage], from the layout frame, made to start from the screen's frame instead. */
-    private fun wetTransformOf(toPage: Matrix): Matrix {
+    internal fun wetTransformOf(toPage: Matrix): Matrix {
         if (viewRotation == 0f) return toPage
         wetTransform.set(toPage)
         wetTransform.preConcat(screenToLayout)
@@ -2042,10 +965,10 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** The touch as the screen saw it, while a turned copy of it is being handled. */
-    private var screenEvent: MotionEvent? = null
+    internal var screenEvent: MotionEvent? = null
 
     /** Runs [handle] on [event] turned into the layout frame. */
-    private inline fun inLayoutFrame(event: MotionEvent, handle: (MotionEvent) -> Boolean): Boolean {
+    internal inline fun inLayoutFrame(event: MotionEvent, handle: (MotionEvent) -> Boolean): Boolean {
         // Upright, every event goes through untouched: rebuilding each one cost
         // an allocation per 240Hz sample for nothing.
         if (viewRotation == 0f) return handle(event)
@@ -2091,7 +1014,7 @@ class InkCanvasView @JvmOverloads constructor(
         }
     }
 
-    private fun cancelCompatWet(strokeId: InProgressStrokeId?) {
+    internal fun cancelCompatWet(strokeId: InProgressStrokeId?) {
         if (strokeId == null) return
         if (strokeId == compatWetStrokeId) compatWetStrokeId = null
         compatWet.cancel(strokeId)
@@ -2101,16 +1024,16 @@ class InkCanvasView @JvmOverloads constructor(
      * The eraser keeps one size on screen whatever the zoom: [eraserWidth] is
      * its diameter in dp, and this is how much page that covers right now.
      */
-    private fun eraserPageWidth(): Float =
+    internal fun eraserPageWidth(): Float =
         (eraserWidth * resources.displayMetrics.density / currentScale()).coerceAtLeast(0.01f)
 
-    private fun eraserScreenRadius(): Float =
+    internal fun eraserScreenRadius(): Float =
         (eraserWidth * resources.displayMetrics.density / 2f).coerceAtLeast(0.5f)
 
-    private val cursorPoint = FloatArray(2)
+    internal val cursorPoint = FloatArray(2)
 
     /** The eraser cursor at layout-frame (x, y), on the compatible wet layer, which is in the screen's frame. */
-    private fun showEraserCursor(x: Float, y: Float, radius: Float) {
+    internal fun showEraserCursor(x: Float, y: Float, radius: Float) {
         if (viewRotation == 0f) {
             compatWet.showCursor(x, y, radius)
             return
@@ -2121,28 +1044,28 @@ class InkCanvasView @JvmOverloads constructor(
         compatWet.showCursor(cursorPoint[0], cursorPoint[1], radius)
     }
 
-    private val predictionHead = PredictionHeadView(context)
-    private val subframe = SubframeBlurView(context)
+    internal val predictionHead = PredictionHeadView(context)
+    internal val subframe = SubframeBlurView(context)
     /** Keeps the screen at full rate while a stroke goes into the front buffer; see [PenPulseSurface]. */
-    private val penPulse = PenPulseSurface(context)
-    private val subframeTrack = SubframeTrack()
+    internal val penPulse = PenPulseSurface(context)
+    internal val subframeTrack = SubframeTrack()
 
     /** [SUBFRAME_OFF], [SUBFRAME_BLUR] or [SUBFRAME_GHOST]: the pen's in-between travel shown ahead of the tip. */
     var subframeMode: Int
         get() = subframe.mode
         set(value) { subframe.mode = value }
-    private val gestureTrailView = GestureTrailView(context).apply { tint(GESTURE_TRAIL_COLOR) }
-    private var gestureTrail = false
-    private var gestureButton = false
-    private var gestureTrailMoved = false
-    private var gestureDownX = 0f
-    private var gestureDownY = 0f
+    internal val gestureTrailView = GestureTrailView(context).apply { tint(GESTURE_TRAIL_COLOR) }
+    internal var gestureTrail = false
+    internal var gestureButton = false
+    internal var gestureTrailMoved = false
+    internal var gestureDownX = 0f
+    internal var gestureDownY = 0f
 
     /**
      * In reading mode the pen is only followed far enough to tell a tap from a
      * drag; nothing is drawn where it goes.
      */
-    private fun startGestureTrail(event: MotionEvent, button: Boolean) {
+    internal fun startGestureTrail(event: MotionEvent, button: Boolean) {
         val i = event.actionIndex
         gestureTrail = true
         gestureButton = button
@@ -2151,41 +1074,41 @@ class InkCanvasView @JvmOverloads constructor(
         gestureDownY = event.getY(i)
     }
 
-    private fun addGestureTrail(event: MotionEvent, index: Int) {
+    internal fun addGestureTrail(event: MotionEvent, index: Int) {
         if (hypot(event.getX(index) - gestureDownX, event.getY(index) - gestureDownY) > touchSlop) gestureTrailMoved = true
     }
 
     /** A tap with the button held leaves a ring where it landed; a drag leaves nothing. */
-    private fun finishGestureTrail(event: MotionEvent) {
+    internal fun finishGestureTrail(event: MotionEvent) {
         if (!gestureTrail) return
         gestureTrail = false
         if (gestureButton && !gestureTrailMoved) gestureTrailView.tapAt(gestureDownX, gestureDownY, event.eventTime)
         gestureTrailView.lift()
     }
-    private val eyedropper = EyedropperView(context)
+    internal val eyedropper = EyedropperView(context)
 
     /** The next touch picks a colour off the screen instead of drawing; [onPicked] gets it. */
     fun pickColor(onPicked: (Int) -> Unit) {
         eyedropper.onPicked = onPicked
     }
 
-    private val dry = DryLayer(context)
+    internal val dry = DryLayer(context)
     /** Android chooses its own horizon, so an overlong result is clipped locally. */
-    private val predictor: MotionEventPredictor
+    internal val predictor: MotionEventPredictor
     /** The common one-pen prediction path reuses these instead of feeding the GC every sample. */
-    private var predictedPointerProperties = arrayOf(MotionEvent.PointerProperties())
-    private var predictedPointerCoordinates = arrayOf(MotionEvent.PointerCoords())
+    internal var predictedPointerProperties = arrayOf(MotionEvent.PointerProperties())
+    internal var predictedPointerCoordinates = arrayOf(MotionEvent.PointerCoords())
     /** Lets the latency readout's measurement steer automatic prediction; see [measuredInkLatencyMs]. */
     var latencyTunesPrediction: Boolean = false
-    private var measuredLatencyAt = Long.MIN_VALUE
-    private var measuredLatency: Double? = null
+    internal var measuredLatencyAt = Long.MIN_VALUE
+    internal var measuredLatency: Double? = null
 
     /**
      * The wet ink's measured latency, for automatic prediction: known only
      * while the latency readout is on, and re-read twice a second at most,
      * since reading it sorts every sample kept.
      */
-    private fun measuredInkLatencyMs(now: Long): Double? {
+    internal fun measuredInkLatencyMs(now: Long): Double? {
         // Off unless asked for: with the readout feeding the horizon, turning
         // the readout on changed how the pen behaved, and a with/without
         // comparison measured two different prediction policies.
@@ -2197,80 +1120,80 @@ class InkCanvasView @JvmOverloads constructor(
         return measuredLatency
     }
 
-    private val predictionPolicy = InkPredictionPolicy().apply {
+    internal val predictionPolicy = InkPredictionPolicy().apply {
         pxPerMm = resources.displayMetrics.xdpi / 25.4f
     }
-    private val streamingStabilizer = AdaptiveStrokeStabilizer()
-    private val pressureStabilizer = AdaptivePressureStabilizer()
-    private var stabilizingStroke = false
-    private var stabilizedPointerProperties = arrayOf(MotionEvent.PointerProperties())
-    private var stabilizedPointerCoordinates = arrayOf(MotionEvent.PointerCoords())
+    internal val streamingStabilizer = AdaptiveStrokeStabilizer()
+    internal val pressureStabilizer = AdaptivePressureStabilizer()
+    internal var stabilizingStroke = false
+    internal var stabilizedPointerProperties = arrayOf(MotionEvent.PointerProperties())
+    internal var stabilizedPointerCoordinates = arrayOf(MotionEvent.PointerCoords())
 
-    private val undoStack = mutableListOf<Edit>()
-    private val redoStack = mutableListOf<Edit>()
-    private var nextEditGroup = 1L
+    internal val undoStack = mutableListOf<Edit>()
+    internal val redoStack = mutableListOf<Edit>()
+    internal var nextEditGroup = 1L
 
     /** Document coordinates -> screen. Its inverse maps touches back. */
-    private val documentToScreen = Matrix()
-    private val screenToDocument = Matrix()
-    private val strokeTransform = Matrix()
+    internal val documentToScreen = Matrix()
+    internal val screenToDocument = Matrix()
+    internal val strokeTransform = Matrix()
     /** [strokeTransform] for a board stroke, moved to that stroke's origin. */
-    private val boardWetTransform = Matrix()
-    private val matrixValues = FloatArray(9)
-    private val pageProbe = FloatArray(2)
+    internal val boardWetTransform = Matrix()
+    internal val matrixValues = FloatArray(9)
+    internal val pageProbe = FloatArray(2)
 
     /** Brush construction crosses into native Ink code, so reuse it between strokes. */
-    private var cachedBrushTool: Tool? = null
-    private var cachedBrushColor = 0
-    private var cachedBrushSize = Float.NaN
-    private var cachedBrushEpsilon = Float.NaN
-    private var cachedBrushPattern = -1
-    private var cachedBrushNib = Tool.NO_NIB
-    private var cachedBrush: Brush? = null
+    internal var cachedBrushTool: Tool? = null
+    internal var cachedBrushColor = 0
+    internal var cachedBrushSize = Float.NaN
+    internal var cachedBrushEpsilon = Float.NaN
+    internal var cachedBrushPattern = -1
+    internal var cachedBrushNib = Tool.NO_NIB
+    internal var cachedBrush: Brush? = null
     /** Brushes recently made by [currentBrush], behind the one-entry check above. */
-    private val recentBrushes = RecentCache<BrushKey, Brush>(RECENT_BRUSHES)
+    internal val recentBrushes = RecentCache<BrushKey, Brush>(RECENT_BRUSHES)
 
-    private var activeStylusPointer: Int? = null
-    @Volatile private var activeStrokeId: InProgressStrokeId? = null
-    private var activePage: Page? = null
-    private var lastStylusX = Float.NaN
-    private var lastStylusY = Float.NaN
-    private var lastStylusDx = 0f
-    private var lastStylusDy = 0f
-    private var erasing = false
+    internal var activeStylusPointer: Int? = null
+    @Volatile internal var activeStrokeId: InProgressStrokeId? = null
+    internal var activePage: Page? = null
+    internal var lastStylusX = Float.NaN
+    internal var lastStylusY = Float.NaN
+    internal var lastStylusDx = 0f
+    internal var lastStylusDy = 0f
+    internal var erasing = false
     /** Every removal between pen-down and pen-up is one undoable erase. */
-    private var activeEraseGroup = 0L
-    private var eraseChanged = false
-    private val erasePagePoint = FloatArray(2)
-    private var lastEraseX = 0f
-    private var lastEraseY = 0f
-    private var hasLastErasePoint = false
-    private val eraseStrokeHits = ArrayList<Stroke>()
-    private val eraseStrokeHitSet: MutableSet<Stroke> =
+    internal var activeEraseGroup = 0L
+    internal var eraseChanged = false
+    internal val erasePagePoint = FloatArray(2)
+    internal var lastEraseX = 0f
+    internal var lastEraseY = 0f
+    internal var hasLastErasePoint = false
+    internal val eraseStrokeHits = ArrayList<Stroke>()
+    internal val eraseStrokeHitSet: MutableSet<Stroke> =
         Collections.newSetFromMap(IdentityHashMap())
-    private val eraseMaskHits = ArrayList<PageMask>()
-    private var lastFocusX = 0f
-    private var lastFocusY = 0f
-    private var lastFingerEventTime = 0L
-    private var viewportSpeedPxPerSecond = 0f
-    private var viewportWasFast = false
-    private var currentPage = 0
-    private var lastPageDirection = 1
-    private var pdfPriorityInitialized = false
-    private var fitted = false
+    internal val eraseMaskHits = ArrayList<PageMask>()
+    internal var lastFocusX = 0f
+    internal var lastFocusY = 0f
+    internal var lastFingerEventTime = 0L
+    internal var viewportSpeedPxPerSecond = 0f
+    internal var viewportWasFast = false
+    internal var currentPage = 0
+    internal var lastPageDirection = 1
+    internal var pdfPriorityInitialized = false
+    internal var fitted = false
     /** Page to restore once the first real view width has established the scale. */
-    private var pageToRestore: Int? = null
+    internal var pageToRestore: Int? = null
 
     // Finger-gesture bookkeeping: one continuous touch, from the first finger
     // down to the last one up, is one "gesture" - these track it.
-    private var gestureMaxPointers = 0
-    private var gestureStartTime = 0L
-    private var gestureMoved = 0f
+    internal var gestureMaxPointers = 0
+    internal var gestureStartTime = 0L
+    internal var gestureMoved = 0f
     /** The zoom when this hand came down, so its lift can tell a pinch from a pan; see [flingsOnLift]. */
-    private var gestureStartScale = 0f
+    internal var gestureStartScale = 0f
     // Three fingers are their own zone; these three track only the sustained
     // drag once a third finger has actually landed, not the whole gesture.
-    private var have3Fingers = false
+    internal var have3Fingers = false
 
     /**
      * Three fingers turning on the page turn the note, by the degrees passed;
@@ -2279,31 +1202,31 @@ class InkCanvasView @JvmOverloads constructor(
      */
     var onRotateNote: ((Float) -> Unit)? = null
     var onRotateNoteEnd: (() -> Unit)? = null
-    private var rotating3f = false
+    internal var rotating3f = false
     /** Whether this hand turned the note at all, so its lift is not also a three-finger tap. */
-    private var turnedThisGesture = false
-    private var turn3fSoFar = 0f
-    private var fingerAngleCount = 0
-    private val fingerAngleIds = IntArray(MAX_TURN_POINTERS)
-    private val fingerAngles = FloatArray(MAX_TURN_POINTERS)
-    private var opened3fThisGesture = false
-    private var closed3fThisGesture = false
-    private var gestureStart3fY = 0f
+    internal var turnedThisGesture = false
+    internal var turn3fSoFar = 0f
+    internal var fingerAngleCount = 0
+    internal val fingerAngleIds = IntArray(MAX_TURN_POINTERS)
+    internal val fingerAngles = FloatArray(MAX_TURN_POINTERS)
+    internal var opened3fThisGesture = false
+    internal var closed3fThisGesture = false
+    internal var gestureStart3fY = 0f
     // The other half of a double tap: what the last one looked like.
-    private var lastTapFingers = 0
-    private var lastTapTime = 0L
-    private var lastTapX = 0f
-    private var lastTapY = 0f
+    internal var lastTapFingers = 0
+    internal var lastTapTime = 0L
+    internal var lastTapX = 0f
+    internal var lastTapY = 0f
 
-    private var velocityTracker: VelocityTracker? = null
-    private var flingVx = 0f
-    private var flingVy = 0f
-    private var flingLastNanos = 0L
-    private var flinging = false
+    internal var velocityTracker: VelocityTracker? = null
+    internal var flingVx = 0f
+    internal var flingVy = 0f
+    internal var flingLastNanos = 0L
+    internal var flinging = false
 
     /** The once-a-frame part of a moving viewport; see onTransformChanged. Declared before init, which calls it. */
-    private var viewportFramePosted = false
-    private val viewportFrame = Runnable {
+    internal var viewportFramePosted = false
+    internal val viewportFrame = Runnable {
         viewportFramePosted = false
         if (!disposed) {
             afterTransform()
@@ -2312,16 +1235,16 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     // The page's trace of blur while it is moved (see [updatePageBlur]).
-    private val pageBlur = ViewMotionBlur()
-    private val pageBlurValues = FloatArray(9)
-    private var pageBlurX = Float.NaN
-    private var pageBlurY = 0f
-    private var pageBlurScale = 0f
-    private var pageBlurNanos = 0L
-    private var pageBlurVx = 0f
-    private var pageBlurVy = 0f
-    private var pageBlurShown = false
-    private val clearPageBlur = Runnable {
+    internal val pageBlur = ViewMotionBlur()
+    internal val pageBlurValues = FloatArray(9)
+    internal var pageBlurX = Float.NaN
+    internal var pageBlurY = 0f
+    internal var pageBlurScale = 0f
+    internal var pageBlurNanos = 0L
+    internal var pageBlurVx = 0f
+    internal var pageBlurVy = 0f
+    internal var pageBlurShown = false
+    internal val clearPageBlur = Runnable {
         if (pageBlurShown && android.os.Build.VERSION.SDK_INT >= 31) dry.setRenderEffect(null)
         pageBlurShown = false
         pageBlurX = Float.NaN
@@ -2336,7 +1259,7 @@ class InkCanvasView @JvmOverloads constructor(
      * it pans; a pinch changes the scale and is left sharp. It clears itself
      * a few frames after the page stops, so it never stays on a still page.
      */
-    private fun updatePageBlur() {
+    internal fun updatePageBlur() {
         if (android.os.Build.VERSION.SDK_INT < 31) return
         documentToScreen.getValues(pageBlurValues)
         val now = System.nanoTime()
@@ -2365,37 +1288,37 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** The zoom factor the scale detector found for the MOVE being handled; applied with its pan. */
-    private var pendingPinch = 1f
+    internal var pendingPinch = 1f
     /** Scale, translate x, translate y of [documentToScreen], for [pinchStep]. */
-    private val viewportState = FloatArray(3)
+    internal val viewportState = FloatArray(3)
 
     /**
      * Whether this canvas has told [InteractionGovernor] the page is moving:
      * from the first finger movement that moves it until the hand lifts, or,
      * if it flings, until the fling ends or a touch stops it.
      */
-    private var movingHeld = false
+    internal var movingHeld = false
 
-    private fun holdMoving() {
+    internal fun holdMoving() {
         if (movingHeld) return
         movingHeld = true
         InteractionGovernor.beginMoving(this)
     }
 
-    private fun releaseMoving() {
+    internal fun releaseMoving() {
         if (!movingHeld) return
         movingHeld = false
         InteractionGovernor.endMoving(this)
     }
 
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-    private val readButtonGesture = ReadButtonGesture(touchSlop)
-    private var readingWithButton = false
-    private var selection: PdfSelection? = null
-    private var selectingPage = -1
-    private var selectionAnchor: RectF? = null
-    private var selectingText = false
-    private var readPressTime = 0L
+    internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    internal val readButtonGesture = ReadButtonGesture(touchSlop)
+    internal var readingWithButton = false
+    internal var selection: PdfSelection? = null
+    internal var selectingPage = -1
+    internal var selectionAnchor: RectF? = null
+    internal var selectingText = false
+    internal var readPressTime = 0L
 
     /** Ink as it lands, for timing it against a recording. */
     var onStrokesCommitted: ((Int, List<Stroke>) -> Unit)? = null
@@ -2406,9 +1329,9 @@ class InkCanvasView @JvmOverloads constructor(
      */
     var onStrokeTapped: ((Int, Stroke) -> Boolean)? = null
 
-    private val strokeKeys = java.util.WeakHashMap<Stroke, String>()
-    private var playbackHighlights: Set<Stroke> = emptySet()
-    private var playbackHighlightKeys: Map<Int, Set<String>> = emptyMap()
+    internal val strokeKeys = java.util.WeakHashMap<Stroke, String>()
+    internal var playbackHighlights: Set<Stroke> = emptySet()
+    internal var playbackHighlightKeys: Map<Int, Set<String>> = emptyMap()
 
     /** The stable key a recording timeline stores for a stroke. */
     fun keyOf(pageIndex: Int, stroke: Stroke): String = strokeKeys.getOrPut(stroke) {
@@ -2433,51 +1356,51 @@ class InkCanvasView @JvmOverloads constructor(
 
     // Shape, capture and picture gestures. Each is a start and an end in the
     // coordinates of one page, held only while the pen is down.
-    private var shapePage = -1
-    private val shapeStart = floatArrayOf(0f, 0f)
-    private val shapeEnd = floatArrayOf(0f, 0f)
-    private var drawingShape = false
+    internal var shapePage = -1
+    internal val shapeStart = floatArrayOf(0f, 0f)
+    internal val shapeEnd = floatArrayOf(0f, 0f)
+    internal var drawingShape = false
 
-    private var capturePage = -1
-    private val captureRect = RectF()
-    private var capturing = false
+    internal var capturePage = -1
+    internal val captureRect = RectF()
+    internal var capturing = false
 
     /** Whether the stroke now being drawn is tape rather than ink. */
-    private var strokeIsMask = false
+    internal var strokeIsMask = false
 
-    private var lassoPage = -1
-    private val lassoPath = FloatPointBuffer()
-    private var drawingLasso = false
+    internal var lassoPage = -1
+    internal val lassoPath = FloatPointBuffer()
+    internal var drawingLasso = false
     /** Identity, not equality: two strokes can be equal and still be two strokes. */
-    private val lassoStrokes: MutableSet<Stroke> =
+    internal val lassoStrokes: MutableSet<Stroke> =
         Collections.newSetFromMap(IdentityHashMap())
-    private val lassoBounds = RectF()
+    internal val lassoBounds = RectF()
     /** Pictures and text boxes the loop caught, alongside [lassoStrokes]. */
-    private val lassoImages = ArrayList<PageImage>()
+    internal val lassoImages = ArrayList<PageImage>()
     /**
      * What the loop would take if the pen lifted now, refreshed while it is
      * drawn so the catch shows before it is made. Never the selection itself.
      */
-    private val lassoPreviewStrokes: MutableSet<Stroke> = Collections.newSetFromMap(IdentityHashMap())
-    private val lassoPreviewImages = ArrayList<PageImage>()
-    private var lassoPreviewAt = 0L
-    private var movingLasso = false
-    private var liftedLassoStrokes: Set<Stroke>? = null
-    private val lassoGrab = floatArrayOf(0f, 0f)
-    private var lassoDx = 0f
-    private var lassoDy = 0f
+    internal val lassoPreviewStrokes: MutableSet<Stroke> = Collections.newSetFromMap(IdentityHashMap())
+    internal val lassoPreviewImages = ArrayList<PageImage>()
+    internal var lassoPreviewAt = 0L
+    internal var movingLasso = false
+    internal var liftedLassoStrokes: Set<Stroke>? = null
+    internal val lassoGrab = floatArrayOf(0f, 0f)
+    internal var lassoDx = 0f
+    internal var lassoDy = 0f
 
     // Circle to lasso: the pen's path is kept in [lassoPath] while it writes,
     // and where it last came to rest. Moving only updates these fields; the
     // timer is what looks at them, once the pen has stood still long enough.
-    private var circleTracking = false
-    private var holdX = 0f
-    private var holdY = 0f
-    private var holdSince = 0L
+    internal var circleTracking = false
+    internal var holdX = 0f
+    internal var holdY = 0f
+    internal var holdSince = 0L
     /** The rest already judged not to be a loop, so a pen left standing is not asked again. */
-    private var checkedHold = -1L
+    internal var checkedHold = -1L
     /** The hold that was last felt, so a pen left standing ticks once, not every half second. */
-    private var feltHold = -1L
+    internal var feltHold = -1L
 
     /**
      * A tick under the pen, and a ring around its tip, once it has rested long
@@ -2485,7 +1408,7 @@ class InkCanvasView @JvmOverloads constructor(
      * the hold had registered, and lifting early looked exactly like the
      * feature not working. The ring is for tablets with no vibration motor.
      */
-    private val holdReady: Runnable = object : Runnable {
+    internal val holdReady: Runnable = object : Runnable {
         override fun run() {
             if (!holdTracking || activeStrokeId == null) return
             val waited = SystemClock.uptimeMillis() - holdSince
@@ -2508,13 +1431,13 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** The held stroke's own samples, on its page, while hold-to-shape watches it. */
-    private var holdXs = FloatArray(HOLD_POINTS_INITIAL)
-    private var holdYs = FloatArray(HOLD_POINTS_INITIAL)
-    private var holdCount = 0
-    private var holdPage = -1
-    private val holdLocal = FloatArray(2)
+    internal var holdXs = FloatArray(HOLD_POINTS_INITIAL)
+    internal var holdYs = FloatArray(HOLD_POINTS_INITIAL)
+    internal var holdCount = 0
+    internal var holdPage = -1
+    internal val holdLocal = FloatArray(2)
 
-    private fun recordHoldPoint(x: Float, y: Float) {
+    internal fun recordHoldPoint(x: Float, y: Float) {
         pageLocalInto(x, y, holdPage, holdLocal)
         if (holdCount == holdXs.size) {
             holdXs = holdXs.copyOf(holdCount * 2)
@@ -2529,7 +1452,7 @@ class InkCanvasView @JvmOverloads constructor(
      * A held stroke already turned into its shape while the pen is still
      * down. Moving on reshapes it - see [HeldReshape] - and the lift keeps it.
      */
-    private class HeldShapeEdit(
+    internal class HeldShapeEdit(
         val page: Page,
         val pageIndex: Int,
         val shape: RecognizedShape,
@@ -2543,7 +1466,7 @@ class InkCanvasView @JvmOverloads constructor(
     ) {
         var outline: List<FloatArray> = base
     }
-    private var heldShape: HeldShapeEdit? = null
+    internal var heldShape: HeldShapeEdit? = null
 
     /**
      * The pen has rested long enough: if the stroke so far is a shape, it
@@ -2551,7 +1474,7 @@ class InkCanvasView @JvmOverloads constructor(
      * moving the pen again after the hold restarted the wait, and the stroke
      * stayed ink.
      */
-    private fun beginHeldShape(): Boolean {
+    internal fun beginHeldShape(): Boolean {
         val strokeId = activeStrokeId ?: return false
         val page = document.pages.getOrNull(holdPage) ?: return false
         if (holdCount < 2) return false
@@ -2586,7 +1509,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** The pen moved on after the hold: the shape follows it. */
-    private fun reshapeHeld(x: Float, y: Float) {
+    internal fun reshapeHeld(x: Float, y: Float) {
         val held = heldShape ?: return
         pageLocalInto(x, y, held.pageIndex, holdLocal)
         val dx = holdLocal[0] - held.grabX
@@ -2607,7 +1530,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** The lift keeps the held shape as it stands, as one undoable edit. */
-    private fun finishHeldShape() {
+    internal fun finishHeldShape() {
         val held = heldShape ?: return
         heldShape = null
         val brush = currentBrush()
@@ -2636,7 +1559,7 @@ class InkCanvasView @JvmOverloads constructor(
         if (!held.mask) onStrokesCommitted?.invoke(held.pageIndex, parts)
     }
 
-    private val circleHold: Runnable = object : Runnable {
+    internal val circleHold: Runnable = object : Runnable {
         override fun run() {
             if (!circleTracking) return
             val waited = SystemClock.uptimeMillis() - holdSince
@@ -2649,19 +1572,19 @@ class InkCanvasView @JvmOverloads constructor(
         }
     }
 
-    private var selectedImage: PageImage? = null
-    private var selectedImagePage: Page? = null
-    private var movingImage = false
-    private var resizingImage = false
-    private val imageGrab = floatArrayOf(0f, 0f)
-    private val imagePoint = FloatArray(2)
-    private val maskProbe = floatArrayOf(0f, 0f)
-    private var pressX = 0f
-    private var pressY = 0f
-    private var holdingStationaryStart = false
-    private var stationaryStartX = 0f
-    private var stationaryStartY = 0f
-    private var stationaryStartTime = 0L
+    internal var selectedImage: PageImage? = null
+    internal var selectedImagePage: Page? = null
+    internal var movingImage = false
+    internal var resizingImage = false
+    internal val imageGrab = floatArrayOf(0f, 0f)
+    internal val imagePoint = FloatArray(2)
+    internal val maskProbe = floatArrayOf(0f, 0f)
+    internal var pressX = 0f
+    internal var pressY = 0f
+    internal var holdingStationaryStart = false
+    internal var stationaryStartX = 0f
+    internal var stationaryStartY = 0f
+    internal var stationaryStartTime = 0L
 
     /**
      * Ticks once per display frame while diagnostics are visible, so the HUD
@@ -2669,9 +1592,9 @@ class InkCanvasView @JvmOverloads constructor(
      * one it is capable of. The two differ, and that difference is the whole
      * reason prediction misjudges its distance on a 60Hz frame.
      */
-    private var lastFrameNanos = 0L
-    private var frameClockRunning = false
-    private val frameCallback = object : Choreographer.FrameCallback {
+    internal var lastFrameNanos = 0L
+    internal var frameClockRunning = false
+    internal val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!latencyMonitoringEnabled || !isAttachedToWindow) {
                 // Stop the diagnostic loop as soon as the HUD is hidden.
@@ -2686,17 +1609,17 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Mesh generation is native work; keeping it off the UI thread keeps frames. */
-    private val refiner = Executors.newSingleThreadExecutor()
-    private var lastInkEditMillis = 0L
-    @Volatile private var inkCacheWorkGeneration = 0
-    private val inkCacheRunnable = Runnable { if (!disposed) dry.postInvalidateOnAnimation() }
-    private class CachedInk(
+    internal val refiner = Executors.newSingleThreadExecutor()
+    internal var lastInkEditMillis = 0L
+    @Volatile internal var inkCacheWorkGeneration = 0
+    internal val inkCacheRunnable = Runnable { if (!disposed) dry.postInvalidateOnAnimation() }
+    internal class CachedInk(
         val bitmap: Bitmap,
         val prefix: InkRenderPrefix<Stroke>,
         val meshRevision: Long,
     )
-    private var refineRunnablePosted = false
-    private val refineRunnable = Runnable {
+    internal var refineRunnablePosted = false
+    internal val refineRunnable = Runnable {
         refineRunnablePosted = false
         refineVisiblePages()
     }
@@ -2707,7 +1630,7 @@ class InkCanvasView @JvmOverloads constructor(
      * when the hands come off - narrower in battery saver, none when hot.
      * Never re-posts itself: an idle canvas schedules nothing.
      */
-    private val prefetchRunnable = Runnable {
+    internal val prefetchRunnable = Runnable {
         if (disposed) return@Runnable
         val span = prefetchSpan(InteractionGovernor.state, InteractionGovernor.powerSave, InteractionGovernor.thermalStatus)
         if (span == null) {
@@ -2721,20 +1644,20 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** A stopped-viewport prefetch was asked for while the hands were busy. */
-    private var prefetchWanted = false
-    private val prefetchWhenQuiet: (Interaction) -> Unit = { state ->
+    internal var prefetchWanted = false
+    internal val prefetchWhenQuiet: (Interaction) -> Unit = { state ->
         if (prefetchWanted && state == Interaction.IDLE && !disposed && isAttachedToWindow) {
             removeCallbacks(prefetchRunnable)
             post(prefetchRunnable)
         }
     }
-    @Volatile private var refineRequestSerial = 0
-    @Volatile private var viewportRenderGeneration = 0
-    private var refineFuture: Future<*>? = null
-    private var refiningPages: List<Page> = emptyList()
-    @Volatile private var disposed = false
+    @Volatile internal var refineRequestSerial = 0
+    @Volatile internal var viewportRenderGeneration = 0
+    internal var refineFuture: Future<*>? = null
+    internal var refiningPages: List<Page> = emptyList()
+    @Volatile internal var disposed = false
 
-    private sealed interface Edit {
+    internal sealed interface Edit {
         val page: Page
 
         // Rebuilding a page's geometry replaces every Stroke instance on it, so
@@ -2816,23 +1739,23 @@ class InkCanvasView @JvmOverloads constructor(
         ) : Edit
     }
 
-    private data class PaperState(
+    internal data class PaperState(
         val background: PageBackground,
         val templateId: String?,
         val height: Float,
         val width: Float = 0f,
     )
 
-    private fun Page.paper() = PaperState(background, templateId, height, width)
+    internal fun Page.paper() = PaperState(background, templateId, height, width)
 
-    private fun Page.setPaper(state: PaperState) {
+    internal fun Page.setPaper(state: PaperState) {
         background = state.background
         templateId = state.templateId
         height = state.height
         if (state.width > 0f) width = state.width
     }
 
-    private val scaleDetector = ScaleGestureDetector(
+    internal val scaleDetector = ScaleGestureDetector(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -2915,15 +1838,15 @@ class InkCanvasView @JvmOverloads constructor(
         onTransformChanged()
     }
 
-    private var registeredDocument: Document? = null
-    private val sharedInkChanged: () -> Unit = {
+    internal var registeredDocument: Document? = null
+    internal val sharedInkChanged: () -> Unit = {
         if (!disposed) {
             inkCacheWorkGeneration++
             dry.postInvalidateOnAnimation()
         }
     }
-    private var pendingClose: (() -> Unit)? = null
-    private val pendingStrokeCommits = HashSet<InProgressStrokeId>()
+    internal var pendingClose: (() -> Unit)? = null
+    internal val pendingStrokeCommits = HashSet<InProgressStrokeId>()
 
     /** Finger contact may close immediately; a pen stroke finishes before saving/removal. */
     fun requestSafeClose(onReady: () -> Unit) {
@@ -2931,7 +1854,7 @@ class InkCanvasView @JvmOverloads constructor(
         else onReady()
     }
 
-    private fun completePendingClose() {
+    internal fun completePendingClose() {
         if (activeStylusPointer != null || pendingStrokeCommits.isNotEmpty() || wet.hasUnfinishedStrokes()) return
         val ready = pendingClose ?: return
         pendingClose = null
@@ -2946,7 +1869,7 @@ class InkCanvasView @JvmOverloads constructor(
      * soft and faceted. Now the pages are built for the finer of the two zooms
      * and the other view's history takes the new strokes.
      */
-    private val canvasPeer = object : CanvasPeer {
+    internal val canvasPeer = object : CanvasPeer {
         override fun refineBucket(): Float = lodBucket(currentScale())
         override fun canAdoptRefine(): Boolean = !disposed && activeStylusPointer == null && !erasing &&
             pendingStrokeCommits.isEmpty() && !hasLassoSelection() && !movingLasso
@@ -2961,14 +1884,14 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** The bucket the pages on screen are built for: this view's, or a finer one another view of the note needs. */
-    private fun sharedRefineBucket(): Float {
+    internal fun sharedRefineBucket(): Float {
         var bucket = lodBucket(currentScale())
         if (document.liveCanvasCount > 1) for (peer in document.peersBesides(canvasPeer)) bucket = maxOf(bucket, peer.refineBucket())
         return bucket
     }
 
     /** Whether every other view of the note could take a re-tessellation now. */
-    private fun peersCanAdopt(): Boolean =
+    internal fun peersCanAdopt(): Boolean =
         document.liveCanvasCount <= 1 || document.peersBesides(canvasPeer).all { it.canAdoptRefine() }
 
     /** A second canvas must not replace geometry referenced by this canvas's undo history. */
@@ -3147,7 +2070,7 @@ class InkCanvasView @JvmOverloads constructor(
      * A pen stroke that starts at the screen's edge is writing, not the system's
      * back gesture. Android honours up to 200dp of each edge; ask for the middle.
      */
-    private fun excludeEdgesFromBackGesture(w: Int, h: Int) {
+    internal fun excludeEdgesFromBackGesture(w: Int, h: Int) {
         val band = (resources.displayMetrics.density * EDGE_EXCLUSION_DP).toInt()
         val tall = (resources.displayMetrics.density * 200).toInt().coerceAtMost(h)
         val top = (h - tall) / 2
@@ -3198,9 +2121,9 @@ class InkCanvasView @JvmOverloads constructor(
      * changed, not on every pen sample: on older Android each ask is a call
      * into the system, and at 240Hz that was several a frame.
      */
-    private var displayHz = 60f
+    internal var displayHz = 60f
 
-    private val displayListener = object : android.hardware.display.DisplayManager.DisplayListener {
+    internal val displayListener = object : android.hardware.display.DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
@@ -3208,14 +2131,14 @@ class InkCanvasView @JvmOverloads constructor(
         }
     }
 
-    private fun readRefreshRate() {
+    internal fun readRefreshRate() {
         val hz = display?.refreshRate
         if (hz != null && hz.isFinite() && hz >= 20f) displayHz = hz
         InteractionGovernor.noteRefreshRate(hz)
     }
 
-    private val boost = WritingBoost()
-    private val boostIdle = Runnable { boost.end() }
+    internal val boost = WritingBoost()
+    internal val boostIdle = Runnable { boost.end() }
 
     /** What the diagnostics say about showing wet ink through buffers of our own. */
     internal val nativePresentStatus: String get() = compatWet.ownBufferStatus
@@ -3229,7 +2152,7 @@ class InkCanvasView @JvmOverloads constructor(
      * since opening a session is a call to another process and the first ink
      * should not wait for it.
      */
-    private fun boostPen() {
+    internal fun boostPen() {
         removeCallbacks(boostIdle)
         if (boost.active) return
         val presenter = compatWet.presenterThreadId()
@@ -3239,7 +2162,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Let go a little after the pen leaves, so a pause between words does not close and reopen it. */
-    private fun boostPenIdleSoon() {
+    internal fun boostPenIdleSoon() {
         removeCallbacks(boostIdle)
         postDelayed(boostIdle, BOOST_IDLE_MS)
     }
@@ -3248,12 +2171,17 @@ class InkCanvasView @JvmOverloads constructor(
      * The pen is down (or has just lifted). Work the pen does not need gives
      * way while it writes: PDF prefetch is put aside, page loads use fewer cores.
      */
-    private fun penWorking(active: Boolean) {
+    internal fun penWorking(active: Boolean) {
         if (active) boostPen() else boostPenIdleSoon()
         pdf?.penActive = active
         // Counted per canvas: the reference panel lifting its pen, or being
         // closed, no longer ends the note's own stroke for the background work.
-        if (active) InteractionGovernor.beginWriting(this) else InteractionGovernor.endWriting(this)
+        if (active) {
+            dry.cancelGlassRefresh()
+            InteractionGovernor.beginWriting(this)
+        } else {
+            InteractionGovernor.endWriting(this)
+        }
         // The pen has lifted: the page is drawn once more so the glass over it
         // takes what was just written or erased, an erase leaving no redraw of
         // its own behind. Only where glass looks through the page.
@@ -3267,7 +2195,7 @@ class InkCanvasView @JvmOverloads constructor(
      * back - fewer cores for page loads, no prefetch of the pages around - so
      * the tablet spends its budget on the ink on screen and cools.
      */
-    private val thermalHot: Boolean get() = InteractionGovernor.thermalStatus >= THERMAL_MODERATE
+    internal val thermalHot: Boolean get() = InteractionGovernor.thermalStatus >= THERMAL_MODERATE
 
     /** Android wants memory back: everything here that a redraw can rebuild goes. */
     override fun trimMemory(severe: Boolean) {
@@ -3375,8 +2303,8 @@ class InkCanvasView @JvmOverloads constructor(
         pendingFit = fitInstead
     }
 
-    private var pendingZoom = 0f
-    private var pendingFit = false
+    internal var pendingZoom = 0f
+    internal var pendingFit = false
 
     /**
      * Where a pinch takes the scale. Up to [LINEAR_ZOOM_FROM] times the fit it
@@ -3387,7 +2315,7 @@ class InkCanvasView @JvmOverloads constructor(
      * Measured in the log of the spread so that pinching in undoes exactly
      * what spreading out did.
      */
-    private fun pinchedScale(current: Float, scaleFactor: Float): Float {
+    internal fun pinchedScale(current: Float, scaleFactor: Float): Float {
         if (fitScale <= 0f || scaleFactor <= 0f) return current * scaleFactor
         val knee = fitScale * LINEAR_ZOOM_FROM
         val natural = current * scaleFactor
@@ -3411,7 +2339,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Zooms about the top-left corner by default, which is the corner a resize keeps. */
-    private fun zoomBy(factor: Float, pivotX: Float = 0f, pivotY: Float = 0f) {
+    internal fun zoomBy(factor: Float, pivotX: Float = 0f, pivotY: Float = 0f) {
         if (factor <= 0f || abs(factor - 1f) < 1e-4f) return
         val current = currentScale()
         val minimum = if (minimumScaleIsFitWidth && fitScale > 0f) fitScale else MIN_SCALE
@@ -3452,7 +2380,7 @@ class InkCanvasView @JvmOverloads constructor(
         return true
     }
 
-    private fun panBy(dx: Float, dy: Float) {
+    internal fun panBy(dx: Float, dy: Float) {
         documentToScreen.postTranslate(dx, dy)
         onTransformChanged()
     }
@@ -3464,7 +2392,7 @@ class InkCanvasView @JvmOverloads constructor(
      */
     override fun onGenericMotionEvent(event: MotionEvent): Boolean = inLayoutFrame(event) { onGenericInLayout(it) }
 
-    private fun onGenericInLayout(event: MotionEvent): Boolean {
+    internal fun onGenericInLayout(event: MotionEvent): Boolean {
         if (event.actionMasked != MotionEvent.ACTION_SCROLL ||
             !event.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER)
         ) return super.onGenericMotionEvent(event)
@@ -3487,13 +2415,13 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     // One per worker: two pages are drawn at once, and a renderer keeps scratch state between strokes.
-    private val thumbnailRenderer = ThreadLocal.withInitial { CanvasStrokeRenderer.create(PencilTextureStore) }
+    internal val thumbnailRenderer = ThreadLocal.withInitial { CanvasStrokeRenderer.create(PencilTextureStore) }
     // By size, not count: the page panel's grid holds a screenful of pages, and a
     // dozen pictures went round and round as it scrolled.
-    private val thumbnailCache = object : android.util.LruCache<String, Bitmap>(THUMBNAIL_CACHE_BYTES) {
+    internal val thumbnailCache = object : android.util.LruCache<String, Bitmap>(THUMBNAIL_CACHE_BYTES) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
-    private val thumbnailPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    internal val thumbnailPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     /**
      * Draws thumbnails off the UI thread: a dense page's ink took long enough to
@@ -3502,19 +2430,19 @@ class InkCanvasView @JvmOverloads constructor(
      * priority rather than the lowest, at which the panel waited on every
      * other thread in the app.
      */
-    private val thumbnailWorker = java.util.concurrent.ThreadPoolExecutor(
+    internal val thumbnailWorker = java.util.concurrent.ThreadPoolExecutor(
         THUMBNAIL_WORKERS, THUMBNAIL_WORKERS, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
         object : java.util.concurrent.LinkedBlockingDeque<Runnable>() {
             override fun offer(e: Runnable): Boolean = offerFirst(e)
         },
     ) { runnable -> Thread(runnable, "notesis-thumbnails").apply { priority = THUMBNAIL_THREAD_PRIORITY } }
-    private val thumbnailsPending = HashSet<String>()
+    internal val thumbnailsPending = HashSet<String>()
     /** Who is waiting on each picture being drawn, by key; main thread only. */
-    private val thumbnailWaiters = HashMap<String, MutableList<() -> Unit>>()
+    internal val thumbnailWaiters = HashMap<String, MutableList<() -> Unit>>()
     /** Pictures someone still waits on; the worker skips one nobody wants any more. */
-    private val thumbnailsWanted = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    internal val thumbnailsWanted = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** The last picture drawn of each page, by page id: shown while a newer one is drawn. */
-    private val lastThumbnailKey = HashMap<String, String>()
+    internal val lastThumbnailKey = HashMap<String, String>()
 
     /** A thumbnail asked for with [requestPageThumbnail]: the picture if it is ready, and a way to stop waiting. */
     class ThumbnailRequest(val picture: Bitmap?, val cancel: () -> Unit)
@@ -3544,7 +2472,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Gives the canvas priority before the worker starts a thumbnail. */
-    private fun waitForThumbnailBudget(key: String, sidebar: Boolean) {
+    internal fun waitForThumbnailBudget(key: String, sidebar: Boolean) {
         fun busy(): Boolean {
             val interaction = InteractionGovernor.state
             return if (sidebar) interaction != Interaction.IDLE else interaction == Interaction.WRITING
@@ -3571,7 +2499,7 @@ class InkCanvasView @JvmOverloads constructor(
         return lastThumbnailKey[page.id]?.let { thumbnailCache.get(it) }?.takeIf { !it.isRecycled }
     }
 
-    private fun thumbnailKey(index: Int, widthPx: Int): String? {
+    internal fun thumbnailKey(index: Int, widthPx: Int): String? {
         val page = document.pages.getOrNull(index) ?: return null
         return "${page.id}:${page.strokes.size}:${page.loaded}:$widthPx"
     }
@@ -3673,7 +2601,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Keys whose drawing is skipped if no card waits on them by then; main thread writes, worker reads. */
-    private val skippable = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    internal val skippable = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** The part of page [index] on screen, in page units clamped to the page, or null if none of it is. */
     fun visiblePartOf(index: Int): RectF? {
@@ -3742,7 +2670,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** A page that came back, moved or changed is brought into view; one that went, its neighbour. */
-    private fun showPageEdit(edit: Edit) {
+    internal fun showPageEdit(edit: Edit) {
         if (edit !is Edit.PageInserted && edit !is Edit.PageRemoved &&
             edit !is Edit.PageMoved && edit !is Edit.PagePaper && edit !is Edit.PageRotated) return
         val at = document.pages.indexOf(edit.page)
@@ -3779,7 +2707,7 @@ class InkCanvasView @JvmOverloads constructor(
         scrollToPage(currentPage.coerceIn(document.pages.indices))
     }
 
-    private fun Edit.groupId(): Long = when (this) {
+    internal fun Edit.groupId(): Long = when (this) {
         is Edit.Drawn -> group
         is Edit.Erased -> group
         is Edit.MaskAdded -> group
@@ -3794,7 +2722,7 @@ class InkCanvasView @JvmOverloads constructor(
         else -> 0L
     }
 
-    private fun applyForward(edit: Edit) {
+    internal fun applyForward(edit: Edit) {
         when (edit) {
             is Edit.Drawn -> redoInkAt(edit.page.strokes, edit.stroke, edit.position)
             is Edit.Erased -> edit.page.strokes.removeAll(edit.strokes)
@@ -3819,26 +2747,26 @@ class InkCanvasView @JvmOverloads constructor(
      * A page coming back after an autosave may have had its files swept away,
      * so its ink is written whole again rather than appended to what was there.
      */
-    private fun putPageBack(page: Page, at: Int) {
+    internal fun putPageBack(page: Page, at: Int) {
         page.savedOnDisk = 0
         document.pages.add(at.coerceIn(0, document.pages.size), page)
         document.invalidateLayout()
     }
 
-    private fun takePageOut(page: Page) {
+    internal fun takePageOut(page: Page) {
         document.pages.remove(page)
         dry.dropStrokeIndex(page)
         document.invalidateLayout()
     }
 
-    private fun movePageObject(page: Page, to: Int) {
+    internal fun movePageObject(page: Page, to: Int) {
         document.pages.remove(page)
         document.pages.add(to.coerceIn(0, document.pages.size), page)
         document.invalidateLayout()
         currentPage = document.pages.indexOf(page)
     }
 
-    private fun applyInverse(edit: Edit) {
+    internal fun applyInverse(edit: Edit) {
         when (edit) {
             is Edit.Drawn -> edit.page.strokes.remove(edit.stroke)
             is Edit.Erased -> restoreEraseOrder(edit.page.strokes, edit.strokes, edit.positions)
@@ -3866,7 +2794,7 @@ class InkCanvasView @JvmOverloads constructor(
      * so a long session grew without bound. Drop the oldest entries, whole
      * groups at a time so one undo never restores half a gesture.
      */
-    private fun trimHistory() {
+    internal fun trimHistory() {
         if (undoStack.size <= MAX_UNDO_EDITS) return
         var cut = undoStack.size - MAX_UNDO_EDITS
         val group = undoStack[cut - 1].groupId()
@@ -3874,7 +2802,7 @@ class InkCanvasView @JvmOverloads constructor(
         undoStack.subList(0, cut).clear()
     }
 
-    private fun afterEdit(vararg changed: Page) {
+    internal fun afterEdit(vararg changed: Page) {
         trimHistory()
         inkCacheWorkGeneration++
         lastInkEditMillis = SystemClock.uptimeMillis()
@@ -3934,12 +2862,12 @@ class InkCanvasView @JvmOverloads constructor(
         return at
     }
 
-    private fun insertPage(page: Page, at: Int) {
+    internal fun insertPage(page: Page, at: Int) {
         putPageBack(page, at)
         recordPageEdit(Edit.PageInserted(page, at))
     }
 
-    private fun recordPageEdit(edit: Edit) {
+    internal fun recordPageEdit(edit: Edit) {
         clearLassoSelection()
         undoStack += edit
         redoStack.clear()
@@ -3947,7 +2875,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Reads a page's ink in now if it has not been yet. False when there is no way to. */
-    private fun ensureLoaded(page: Page): Boolean {
+    internal fun ensureLoaded(page: Page): Boolean {
         if (page.loaded) return true
         val loader = pageLoader ?: return false
         val bucket = minOf(lodBucket(currentScale()), LOAD_TESSELLATION_SCALE)
@@ -4059,7 +2987,7 @@ class InkCanvasView @JvmOverloads constructor(
      * (see [endlessStartSize]); a page that was endless back to a page's own
      * size; any other as it is.
      */
-    private fun paperSizeFor(page: Page, background: PageBackground): Pair<Float, Float> = when {
+    internal fun paperSizeFor(page: Page, background: PageBackground): Pair<Float, Float> = when {
         background.isEndless -> if (page.background == background) page.width to page.height
             else endlessStartSize(background, if (page.background == PageBackground.INFINITE_ALL) Page.A4_WIDTH else page.width)
         page.background == PageBackground.INFINITE_ALL -> Page.A4_WIDTH to Page.A4_HEIGHT
@@ -4073,7 +3001,7 @@ class InkCanvasView @JvmOverloads constructor(
      * at a time once the view comes within a page of the edge. Nothing on it
      * moves; there is only more of it. Not an edit: no undo, but it is saved.
      */
-    private fun growEndlessPages() {
+    internal fun growEndlessPages() {
         if (width == 0 || height == 0) return
         val pages = document.pages
         if (pages.none { it.background.isEndless }) return
@@ -4110,9 +3038,9 @@ class InkCanvasView @JvmOverloads constructor(
         onStrokesChanged?.invoke()
     }
 
-    private val endlessProbe = FloatArray(4)
+    internal val endlessProbe = FloatArray(4)
 
-    private fun changePaper(page: Page, after: PaperState) {
+    internal fun changePaper(page: Page, after: PaperState) {
         val before = page.paper()
         if (before == after) return
         page.setPaper(after)
@@ -4227,7 +3155,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** A margin opened or closed, a practice page shown or put away: the column is laid out again. */
-    private fun attachmentsChanged() {
+    internal fun attachmentsChanged() {
         document.invalidateLayout()
         memoLayouts.clear()
         afterEdit()
@@ -4272,7 +3200,7 @@ class InkCanvasView @JvmOverloads constructor(
      * tabs stand out from a page's right edge at a size fixed on screen, see
      * [attachmentTab].
      */
-    private fun attachmentTabAt(screenX: Float, screenY: Float): Pair<Int, Int>? {
+    internal fun attachmentTabAt(screenX: Float, screenY: Float): Pair<Int, Int>? {
         if (onAttachmentTapped == null) return null
         scratch[0] = screenX
         scratch[1] = screenY
@@ -4300,16 +3228,16 @@ class InkCanvasView @JvmOverloads constructor(
         return null
     }
 
-    private val tabRect = RectF()
+    internal val tabRect = RectF()
 
     /** A page's comments as laid in its margin, in page units: each one's box, its words, and which attachment it is. */
-    private class MemoLayout(
+    internal class MemoLayout(
         val stamp: List<PageAttachment>, val left: Float,
         val boxes: List<RectF>, val texts: List<StaticLayout>, val indices: IntArray,
     )
 
-    private val memoLayouts = java.util.WeakHashMap<Page, MemoLayout>()
-    private val memoText = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+    internal val memoLayouts = java.util.WeakHashMap<Page, MemoLayout>()
+    internal val memoText = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = MEMO_TEXT
         color = MEMO_INK
     }
@@ -4323,12 +3251,12 @@ class InkCanvasView @JvmOverloads constructor(
      * Comments have a margin only down the column: pages side by side or in a
      * grid have none to spare, and there a comment is a tab on its page's edge.
      */
-    private fun commentsInMargin() = document.layoutMode == PageLayoutMode.VERTICAL
+    internal fun commentsInMargin() = document.layoutMode == PageLayoutMode.VERTICAL
 
-    private fun hasTab(attachment: PageAttachment) =
+    internal fun hasTab(attachment: PageAttachment) =
         attachment.kind == PageAttachment.Kind.PAGE || !commentsInMargin()
 
-    private fun memosOf(index: Int): MemoLayout? {
+    internal fun memosOf(index: Int): MemoLayout? {
         if (!commentsInMargin()) return null
         val page = document.pages.getOrNull(index) ?: return null
         if (document.hostOf(page).attachmentsHidden || !document.isShown(index)) return null
@@ -4359,14 +3287,14 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Opens the attachment whose tab is under a pen or a tap. True when there was one. */
-    private fun openAttachmentAt(screenX: Float, screenY: Float): Boolean {
+    internal fun openAttachmentAt(screenX: Float, screenY: Float): Boolean {
         val (page, at) = attachmentTabAt(screenX, screenY) ?: return false
         onAttachmentTapped?.invoke(page, at)
         performClick()
         return true
     }
 
-    private fun attachmentTap(event: MotionEvent): Boolean {
+    internal fun attachmentTap(event: MotionEvent): Boolean {
         val duration = System.currentTimeMillis() - gestureStartTime
         if (gestureMaxPointers != 1 || duration >= TAP_MAX_MS || gestureMoved >= TAP_SLOP_PX) return false
         return openAttachmentAt(event.x, event.y)
@@ -4413,7 +3341,7 @@ class InkCanvasView @JvmOverloads constructor(
      * so undoing an erase made before the turn puts the ink back where it now belongs.
      * Pictures keep their own orientation; only where they sit turns.
      */
-    private fun turnPage(page: Page, clockwise: Boolean) {
+    internal fun turnPage(page: Page, clockwise: Boolean) {
         val w = page.width
         val h = page.height
         fun turn(x: Float, y: Float, out: FloatArray) {
@@ -4483,7 +3411,7 @@ class InkCanvasView @JvmOverloads constructor(
     /** Fired whenever the page moves under the view: what a minimap needs to follow. */
     var onViewportChanged: (() -> Unit)? = null
 
-    private fun onTransformChanged() {
+    internal fun onTransformChanged() {
         viewportRenderGeneration++
         clampTransform()
         // Mapping has to be current at once: the next touch or pen down
@@ -4508,7 +3436,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Everything a new viewport means beyond its matrix, at most once a frame while it moves. */
-    private fun afterTransform() {
+    internal fun afterTransform() {
         growEndlessPages()
         onViewportChanged?.invoke()
         if (hasLassoSelection()) onLassoScreenMoved?.invoke()
@@ -4528,7 +3456,7 @@ class InkCanvasView @JvmOverloads constructor(
         if (!holdingDetail() || anyVisibleUnloaded()) scheduleRefine()
     }
 
-    private fun reportZoom(force: Boolean = false) {
+    internal fun reportZoom(force: Boolean = false) {
         if (fitScale <= 0f) return
         val zoom = currentScale() / fitScale
         // The canvas remains fully event-driven. Only the toolbar label is
@@ -4546,7 +3474,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Keeps the document from being flung off into empty space. */
-    private fun clampTransform() {
+    internal fun clampTransform() {
         if (width == 0 || height == 0) return
         val scale = currentScale()
         val docWidth = document.widestPage() * scale
@@ -4582,7 +3510,7 @@ class InkCanvasView @JvmOverloads constructor(
         documentToScreen.setValues(matrixValues)
     }
 
-    private fun updateCurrentPage() {
+    internal fun updateCurrentPage() {
         pageProbe[0] = width / 2f
         pageProbe[1] = height / 2f
         screenToDocument.mapPoints(pageProbe)
@@ -4604,7 +3532,7 @@ class InkCanvasView @JvmOverloads constructor(
 
     override fun onTouchEvent(event: MotionEvent): Boolean = inLayoutFrame(event) { onTouchEventInLayout(it) }
 
-    private fun onTouchEventInLayout(event: MotionEvent): Boolean {
+    internal fun onTouchEventInLayout(event: MotionEvent): Boolean {
         // Samsung reports a touch made with the S Pen side button held through
         // its own action codes instead of DOWN/MOVE/UP with a button state, so
         // without this the barrel-button eraser never sees a single event.
@@ -4623,18 +3551,18 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** True while the gesture in progress came in as Samsung's side-button actions. */
-    private var samsungSideButton = false
+    internal var samsungSideButton = false
 
     /** A finger or pen came down on the page; see [onTouch]. */
     var onTouchDown: (() -> Unit)? = null
 
     /** Whether a keyboard with keys is attached and open, for the shortcuts. */
-    private fun hasKeysKeyboard(): Boolean = resources.configuration.let {
+    internal fun hasKeysKeyboard(): Boolean = resources.configuration.let {
         it.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS &&
             it.hardKeyboardHidden == android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
     }
 
-    private fun onTouch(event: MotionEvent): Boolean {
+    internal fun onTouch(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             // Whatever text field had the keyboard lets it go, for good: taking
             // focus from it here and handing focus back to the bar later let
@@ -4704,1574 +3632,26 @@ class InkCanvasView @JvmOverloads constructor(
 
     override fun onHoverEvent(event: MotionEvent): Boolean = inLayoutFrame(event) { onHoverInLayout(it) }
 
-    private fun onHoverInLayout(event: MotionEvent): Boolean {
-        val stylus = event.getToolType(event.actionIndex) == MotionEvent.TOOL_TYPE_STYLUS
-        if (!stylus) return super.onHoverEvent(event)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
-                if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER) {
-                    boostPen()
-                    boostPenIdleSoon()
-                }
-                // The pen hovers before it lands: the brush its first point needs
-                // - new after a zoom or a tool's first use - is made now, not then.
-                if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER && !readMode &&
-                    tool != Tool.ERASER && !event.isEraserGesture()) {
-                    val stored = currentBrush()
-                    if (strokeIsMask == maskMode) wetBrushFor(stored)
-                }
-                val show = !readMode && (tool == Tool.ERASER || event.isEraserGesture())
-                // The cursor has a view of its own: drawn with the page, every
-                // hover sample re-recorded the whole page and its glass backdrop.
-                if (show) showEraserCursor(event.x, event.y, eraserScreenRadius())
-                else compatWet.hideCursor()
-            }
-            MotionEvent.ACTION_HOVER_EXIT -> {
-                compatWet.hideCursor()
-                trackLinkHover(0f, 0f, leaving = true)
-            }
-        }
-        if (event.actionMasked != MotionEvent.ACTION_HOVER_EXIT) trackLinkHover(event.x, event.y, leaving = false)
-        return true
-    }
-
-    private fun onStylus(event: MotionEvent): Boolean {
-        val masked = event.actionMasked
-        if (activeStylusPointer == null &&
-            (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_POINTER_DOWN)
-        ) {
-            // Judged once per stroke, at the sample that starts it: every
-            // sample of one stroke has to agree on whether pressure is real.
-            strokePressureReal = reportsRealPressure(
-                event.getToolType(event.actionIndex),
-                hasPressureAxis(event),
-                event.getPressure(event.actionIndex),
-            )
-        }
-        // Erasing always uses the same raw pressure path, whether selected or held on the barrel.
-        if (eraseContact(tool == Tool.ERASER, samsungSideButton || event.isEraserGesture())) return onStylusEvent(event)
-        // A pen whose pressure switch is off draws every sample at one
-        // pressure: the fountain, calligraphy and vanishing nibs read the
-        // pen's pressure in their own brushes, so the switch did nothing for
-        // them. The barrel button's eraser keeps its pressure.
-        val flat = !strokePressureReal || (flatPressure && !samsungSideButton && !event.isEraserGesture())
-        if (!flat && (pressureResponse == PRESSURE_RESPONSE_DEFAULT ||
-            event.getToolType(event.actionIndex) != MotionEvent.TOOL_TYPE_STYLUS)
-        ) return onStylusEvent(event)
-        // Every sample through the curve once, here, so the wet ink, the
-        // stabilizer, the predictor and the saved stroke all see one pressure.
-        // Input without real pressure gets one steady value the same way, so
-        // a pressure brush under a finger or a mouse does not throb.
-        // Timed while the diagnostics are on: a pen with its pressure switched
-        // off copies every sample here, and the Lab wants to know what that costs.
-        val copyStarted = if (latency.enabled) System.nanoTime() else 0L
-        val curved = withPressureCurve(event, flat)
-        if (copyStarted != 0L) latency.record(PerformanceMetric.PRESSURE_CURVE, System.nanoTime() - copyStarted)
-        return try { onStylusEvent(curved) } finally { curved.recycle() }
-    }
+    internal fun superOnHoverEvent(event: MotionEvent): Boolean = super.onHoverEvent(event)
 
     /** Whether the stroke in progress has real pen pressure; see [reportsRealPressure]. */
-    private var strokePressureReal = true
+    internal var strokePressureReal = true
 
     /** The pen in hand has its pressure switched off: every sample is drawn at one pressure. */
     var flatPressure = false
-    private var pressureAxisDevice = Int.MIN_VALUE
-    private var pressureAxisKnown: Boolean? = null
+    internal var pressureAxisDevice = Int.MIN_VALUE
+    internal var pressureAxisKnown: Boolean? = null
 
-    /** What the device says about its pressure axis, asked once per device rather than once per stroke. */
-    private fun hasPressureAxis(event: MotionEvent): Boolean? {
-        if (event.deviceId != pressureAxisDevice) {
-            pressureAxisDevice = event.deviceId
-            pressureAxisKnown = event.device?.let { device ->
-                val range = device.getMotionRange(MotionEvent.AXIS_PRESSURE)
-                range != null && range.range > 0f
-            }
-        }
-        return pressureAxisKnown
-    }
-
-    private var curvePointerProperties = emptyArray<MotionEvent.PointerProperties>()
-    private var curvePointerCoordinates = emptyArray<MotionEvent.PointerCoords>()
-
-    /**
-     * A copy of [event], history included, with each pressure passed through
-     * [pressureCurve], or set to [NEUTRAL_PRESSURE] when [flat].
-     */
-    private fun withPressureCurve(event: MotionEvent, flat: Boolean = false): MotionEvent {
-        val count = event.pointerCount
-        if (curvePointerProperties.size < count) {
-            curvePointerProperties = Array(count) { MotionEvent.PointerProperties() }
-            curvePointerCoordinates = Array(count) { MotionEvent.PointerCoords() }
-        }
-        // Longer arrays are fine: obtain and addBatch read only the first [count].
-        val properties = curvePointerProperties
-        val coordinates = curvePointerCoordinates
-        for (i in 0 until count) event.getPointerProperties(i, properties[i])
-        fun fill(history: Int) {
-            for (i in 0 until count) {
-                if (history < 0) event.getPointerCoords(i, coordinates[i])
-                else event.getHistoricalPointerCoords(i, history, coordinates[i])
-                coordinates[i].pressure = if (flat) normalizedPressure(coordinates[i].pressure, false)
-                    else pressureCurve(coordinates[i].pressure, pressureResponse)
-            }
-        }
-        val samples = event.historySize
-        fill(if (samples > 0) 0 else -1)
-        val result = MotionEvent.obtain(
-            event.downTime,
-            if (samples > 0) event.getHistoricalEventTime(0) else event.eventTime,
-            event.action,
-            count,
-            properties,
-            coordinates,
-            event.metaState,
-            event.buttonState,
-            event.xPrecision,
-            event.yPrecision,
-            event.deviceId,
-            event.edgeFlags,
-            event.source,
-            event.flags,
-        )
-        if (samples > 0) {
-            for (history in 1 until samples) {
-                fill(history)
-                result.addBatch(event.getHistoricalEventTime(history), coordinates, event.metaState)
-            }
-            fill(-1)
-            result.addBatch(event.eventTime, coordinates, event.metaState)
-        }
-        return result
-    }
-
-    private fun onStylusEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                if (activeStylusPointer != null) return true
-                val contactErases = eraseContact(tool == Tool.ERASER, event.isEraserGesture() || samsungSideButton)
-                // A pen may land while a finger fling still owns an animation
-                // frame. Freeze the page before capturing screenToPage; if the
-                // page moves afterwards, wet ink and the physical tip no longer
-                // share the same coordinate system for the rest of the stroke.
-                stopFling(resumeDetail = false)
-                releaseVelocity()
-                zooming = false
-                // Unbuffered dispatch hands the front buffer each sample as it
-                // comes, so it can draw between frames. The compatible ink is
-                // drawn once a frame whatever arrives: there the samples come
-                // batched with their history - every one still there - and a
-                // slow tablet handles one event a frame instead of one per
-                // sample, with the stroke built and predicted once, not five
-                // times, per frame anyone sees.
-                if (!compatWetInk) requestUnbufferedDispatch(event)
-                // A tab on a page's edge opens what is kept there, in any tool.
-                if (!contactErases && !benchWriting &&
-                    openAttachmentAt(event.getX(event.actionIndex), event.getY(event.actionIndex))) return true
-                val pageIndex = pageUnder(event, event.actionIndex)
-                // Off the pages: the whiteboard takes ink and the eraser, when it is on.
-                val onBoard = pageIndex < 0
-                // Reading, a tap on tape off the pages lifts it, as on a page.
-                if (onBoard && whiteboard && readMode) {
-                    if (!contactErases) toggleMaskAt(event.getX(event.actionIndex), event.getY(event.actionIndex), BOARD_INDEX)
-                    return true
-                }
-                if (onBoard && !boardTakes(event)) return true
-                val index = if (onBoard) BOARD_INDEX else pageIndex
-                val pointerId = event.getPointerId(event.actionIndex)
-                activeStylusPointer = pointerId
-                inkCacheWorkGeneration++
-                if (Build.VERSION.SDK_INT >= 35) {
-                    requestedFrameRate = REQUESTED_FRAME_RATE_CATEGORY_HIGH
-                }
-                // While the pen is down, background work gives way: PDF
-                // prefetch waits, and page loads use fewer cores.
-                penWorking(true)
-                // Built per gesture: the Kalman filter is tied to one pointer on
-                // one device, and a new stroke is a new pointer.
-                if (latencyMonitoringEnabled && !frameClockRunning) {
-                    frameClockRunning = true
-                    lastFrameNanos = 0L
-                    Choreographer.getInstance().postFrameCallback(frameCallback)
-                }
-                activePage = if (onBoard) document.board else document.pages[index]
-                // The barrel button held (not the pen turned to its eraser end) can mean something else.
-                val buttonHeld = samsungSideButton || (event.getToolType(event.actionIndex) != MotionEvent.TOOL_TYPE_ERASER &&
-                    event.isEraserGesture())
-                if (buttonHeld && !readMode && penButton == PEN_BUTTON_LASSO) {
-                    onDrawingChanged?.invoke(true)
-                    beginLasso(event, index)
-                    return true
-                }
-                val eraserGesture = event.isEraserGesture() || samsungSideButton
-                if (readMode) startGestureTrail(event, eraserGesture)
-                if (readMode && eraserGesture) {
-                    onDrawingChanged?.invoke(true)
-                    readingWithButton = true
-                    compatWet.hideCursor()
-                    capturePage = index
-                    val x = event.getX(event.actionIndex)
-                    val y = event.getY(event.actionIndex)
-                    pageLocalInto(x, y, index, shapeStart)
-                    readButtonGesture.begin(ReadTextPoint(index, shapeStart[0], shapeStart[1]), x, y)
-                    captureRect.setEmpty()
-                    dry.invalidate()
-                    return true
-                }
-                readButtonGesture.reset()
-                if (captureMode && !contactErases) {
-                    onDrawingChanged?.invoke(true)
-                    capturePage = index
-                    capturing = true
-                    pageLocalInto(event.x, event.y, index, shapeStart)
-                    captureRect.set(shapeStart[0], shapeStart[1], shapeStart[0], shapeStart[1])
-                    dry.invalidate()
-                    return true
-                }
-                // A selection made without the lasso tool (circle to lasso, a
-                // paste): the pen inside it carries on moving it, and anywhere
-                // else lets it go and writes as usual.
-                if (!lassoMode && !readMode && !contactErases && hasLassoSelection()) {
-                    pageLocalInto(event.x, event.y, index, shapeStart)
-                    if (index == lassoPage && lassoBounds.contains(shapeStart[0], shapeStart[1])) {
-                        onDrawingChanged?.invoke(true)
-                        beginLasso(event, index)
-                        return true
-                    }
-                    clearLassoSelection()
-                }
-                if (lassoMode && !contactErases) {
-                    onDrawingChanged?.invoke(true)
-                    beginLasso(event, index)
-                    return true
-                }
-                if (imageMode && !contactErases) {
-                    onDrawingChanged?.invoke(true)
-                    beginImageGesture(event, index)
-                    return true
-                }
-                if (!onBoard && !contactErases && tool != Tool.ERASER &&
-                    !benchWriting && toggleCheckboxAt(event.getX(event.actionIndex), event.getY(event.actionIndex), index)
-                ) return true
-                // Ink - pen, shape, polygon - on a locked or hidden
-                // layer is refused before any of it is drawn. Tape is not on a
-                // layer, and the eraser only ever skips what it may not touch.
-                if (!readMode && !contactErases && tool != Tool.ERASER && !maskMode && refuseLockedTarget()) {
-                    return true
-                }
-                val shape = shapeKind
-                if (shape == ShapeKind.POLYGON && !readMode && !contactErases && tool != Tool.ERASER) {
-                    onDrawingChanged?.invoke(true)
-                    onWritingStarted?.invoke()
-                    tapPolygon(event, index)
-                    return true
-                }
-                if (shape != null && !readMode && !contactErases &&
-                    tool != Tool.ERASER
-                ) {
-                    onDrawingChanged?.invoke(true)
-                    onWritingStarted?.invoke()
-                    shapePage = index
-                    drawingShape = true
-                    pageLocalInto(event.x, event.y, index, shapeStart)
-                    shapeEnd[0] = shapeStart[0]
-                    shapeEnd[1] = shapeStart[1]
-                    dry.invalidate()
-                    return true
-                }
-                if (readMode && !contactErases) {
-                    readPressTime = event.eventTime
-                    onDrawingChanged?.invoke(true)
-                    if (onStrokeTapped != null && tapStrokeAt(event.x, event.y, index)) return true
-                    // Reading is where a covered answer gets looked at.
-                    if (toggleMaskAt(event.x, event.y, index)) return true
-                    if (followObjectLink(event.x, event.y)) return true
-                    pressX = event.x
-                    pressY = event.y
-                    selectingPage = index
-                    if (document.pages[index].background == PageBackground.PDF) {
-                        beginTextSelection()
-                    }
-                    return true
-                }
-                strokeIsMask = maskMode
-                erasing = contactErases
-                // Past every tap, selection and capture above: this is ink.
-                // onWritingStarted is told below, once the first mark is
-                // down: what it does (closing a panel) is for the host's
-                // next frame, and the pen's first point must not wait on it.
-                if (erasing) {
-                    onDrawingChanged?.invoke(true)
-                    clearLassoSelection()
-                    erasePartialAtStart = partialEraser
-                    partialEraseBatch.reset()
-                    eraseTransaction.reset()
-                    hasLastErasePoint = false
-                    activeEraseGroup = nextEditGroup++
-                    eraseChanged = false
-                    eraseAlong(event, event.actionIndex, force = true)
-                    onWritingStarted?.invoke()
-                } else {
-                    lastStylusX = event.x
-                    lastStylusY = event.y
-                    lastStylusDx = 0f
-                    lastStylusDy = 0f
-                    stabilizingStroke = tool.isFreehandPen() && stabilizer > 0
-                    streamingStabilizer.slidingWindow = windowedStabilizer
-                    streamingStabilizer.reset(stabilizer, event.getX(event.actionIndex),
-                        event.getY(event.actionIndex), event.eventTime)
-                    pressureStabilizer.reset(
-                        stabilizer,
-                        event.getPressure(event.actionIndex),
-                        event.eventTime,
-                    )
-                    predictionPolicy.reset(
-                        event.getX(event.actionIndex),
-                        event.getY(event.actionIndex),
-                        event.eventTime,
-                    )
-                    predictionHead.clear(); subframe.clear(); subframeTrack.reset()
-                    // Keep front-buffer authoring on the stable path renderer.
-                    // Mesh twins are used by the committed-ink RenderNodes;
-                    // asynchronous mesh draws must not outlive the wet surface.
-                    // Shown in the colour the committed stroke will have (layer
-                    // opacity, page tone); its own colour is put back at pen-up.
-                    val stored = currentBrush()
-                    val brush = wetBrushFor(stored)
-                    wetColorArgb = brush.colorIntArgb
-                    if (pendingStrokeCommits.isEmpty()) {
-                        wetTrueColors.clear()
-                        // Cancelled strokes never come back; nothing else is waiting.
-                        wetStarts.clear()
-                    }
-                    // "World" here is the page, so the finished stroke comes
-                    // back in page-local coordinates and stays with its page.
-                    var toPage = screenToPage(index)
-                    // The board runs to tens of thousands of units in a long
-                    // note, where float ink geometry breaks into wedges while
-                    // it is written. So its live stroke is built near an origin
-                    // on the same grid the dry board uses, and moved back at
-                    // pen-up; the saved stroke stays in document coordinates.
-                    var originX = 0f
-                    var originY = 0f
-                    if (onBoard) {
-                        pageProbe[0] = event.getX(event.actionIndex)
-                        pageProbe[1] = event.getY(event.actionIndex)
-                        toPage.mapPoints(pageProbe)
-                        originX = kotlin.math.floor(pageProbe[0] / BOARD_ORIGIN_STEP) * BOARD_ORIGIN_STEP
-                        originY = kotlin.math.floor(pageProbe[1] / BOARD_ORIGIN_STEP) * BOARD_ORIGIN_STEP
-                        if (originX != 0f || originY != 0f) {
-                            boardWetTransform.set(toPage)
-                            boardWetTransform.postTranslate(-originX, -originY)
-                            toPage = boardWetTransform
-                        }
-                    }
-                    // Both wet layers sit in the screen's frame, so a turned
-                    // note's compatible ink can keep its surface too; see drawChild.
-                    activeStrokeId = withWetEvent(event) { screen ->
-                        val id = wet.startStroke(
-                            event = screen,
-                            pointerId = pointerId,
-                            brush = brush,
-                            motionEventToWorldTransform = wetTransformOf(toPage),
-                        )
-                        if (compatWetInk) {
-                            compatWet.start(id, screen, pointerId, brush, wetTransformOf(toPage))
-                            compatWetStrokeId = id
-                        }
-                        id
-                    }
-                    // The front buffer shows the ink only as often as the screen refreshes,
-                    // and a window that draws nothing while the pen moves lets it slow down.
-                    if (activeStrokeId != null && InkTuning.heartbeat &&
-                        penHeartbeatWanted(compatWetInk, inkStreakNow() || subframe.mode != SUBFRAME_OFF)) {
-                        penPulse.start(displayHz)
-                    }
-                    // This returns before asynchronous front-buffer rendering finishes.
-                    if (latencyMonitoringEnabled && !compatWetInk) {
-                        latency.record(PerformanceMetric.PEN_START_HANDLED, System.nanoTime() - event.eventTime * 1_000_000L)
-                    }
-                    if (brush !== stored) activeStrokeId?.let { wetTrueColors[it] = stored.colorIntArgb }
-                    activeStrokeId?.let { wetStarts[it] = WetStart(if (onBoard) document.board else document.pages[index], strokeIsMask, originX, originY, benchmarkInk.session) }
-                    // Everything below waits until the first mark is handed on.
-                    onWritingStarted?.invoke()
-                    // MotionEventPredictor is useful only for wet freehand ink.
-                    // Recording eraser/lasso/shape gestures ran its filter at
-                    // full S Pen rate even though those tools never call predict().
-                    if (predictionEnabled) predictor.record(event)
-                    // Once a stroke, after its first point: the rate may have moved
-                    // since the last change was heard (the pen asks for a high one).
-                    readRefreshRate()
-                    holdingStationaryStart = !onBoard && tool == Tool.PEN && !stabilizingStroke && dottedPattern == 0
-                    stationaryStartX = event.getX(event.actionIndex)
-                    stationaryStartY = event.getY(event.actionIndex)
-                    stationaryStartTime = event.eventTime
-                    // The Lab's replayed strokes are ink and nothing else: never a gesture.
-                    circleTracking = !benchWriting && !onBoard && circleToLasso && tool.isFreehandPen() && !strokeIsMask
-                    holdTracking = !benchWriting && !onBoard && holdToDraw &&
-                        (tool.isFreehandPen() || tool == Tool.HIGHLIGHTER || strokeIsMask)
-                    recognizeOnFinish = false
-                    if (holdTracking) {
-                        holdX = stationaryStartX
-                        holdY = stationaryStartY
-                        holdSince = event.eventTime
-                        holdPage = index
-                        holdCount = 0
-                        recordHoldPoint(stationaryStartX, stationaryStartY)
-                        removeCallbacks(holdReady)
-                        postDelayed(holdReady, CIRCLE_HOLD_MS)
-                    }
-                    if (circleTracking) {
-                        lassoPage = index
-                        lassoPath.clear()
-                        pageLocalInto(stationaryStartX, stationaryStartY, index, shapeStart)
-                        lassoPath.add(shapeStart[0], shapeStart[1])
-                        holdX = stationaryStartX
-                        holdY = stationaryStartY
-                        holdSince = event.eventTime
-                        postDelayed(circleHold, CIRCLE_HOLD_MS)
-                    }
-                    // Put the first wet-ink mark on the front buffer before a
-                    // Compose state write freezes the toolbar backdrop.
-                    onDrawingChanged?.invoke(true)
-                    // A pen held still while writing used to start selecting the
-                    // PDF text under it. Text is selected in gesture (read) mode
-                    // only now: a held pen while writing means hold-to-shape.
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_MOVE -> {
-                val pointerId = activeStylusPointer ?: return false
-                val index = event.findPointerIndex(pointerId)
-                if (index < 0) return false
-                if (gestureTrail) addGestureTrail(event, index)
-                if (readingWithButton) {
-                    updateReadButtonCapture(event, index)
-                    return true
-                }
-                if (capturing) {
-                    pageLocalInto(event.getX(index), event.getY(index), capturePage, shapeEnd)
-                    captureRect.set(
-                        min(shapeStart[0], shapeEnd[0]),
-                        min(shapeStart[1], shapeEnd[1]),
-                        max(shapeStart[0], shapeEnd[0]),
-                        max(shapeStart[1], shapeEnd[1]),
-                    )
-                    dry.postInvalidateOnAnimation()
-                    return true
-                }
-                if (movingLasso) {
-                    pageLocalInto(event.getX(index), event.getY(index), lassoPage, shapeEnd)
-                    lassoDx = shapeEnd[0] - lassoGrab[0]
-                    lassoDy = shapeEnd[1] - lassoGrab[1]
-                    if (snapToAlign) snapLassoMove()
-                    dry.postInvalidateOnAnimation()
-                    return true
-                }
-                if (drawingLasso) {
-                    appendLassoSamples(event, index)
-                    return true
-                }
-                if (polyPoints.isNotEmpty() && polyPage != -1 && shapeKind == ShapeKind.POLYGON) {
-                    pageLocalInto(event.getX(index), event.getY(index), polyPage, polyPoints.last())
-                    dry.postInvalidateOnAnimation()
-                    return true
-                }
-                if (vertexInputs != null) {
-                    dragVertex(event, index)
-                    return true
-                }
-                if (drawingShape) {
-                    pageLocalInto(event.getX(index), event.getY(index), shapePage, shapeEnd)
-                    dry.postInvalidateOnAnimation()
-                    return true
-                }
-                if (movingImage || resizingImage) {
-                    dragImage(event, index)
-                    return true
-                }
-                if (erasing) {
-                    eraseAlong(event, index)
-                    return true
-                }
-                if (selectingText) {
-                    extendTextSelection(event, index)
-                    return true
-                }
-                if (heldShape != null) {
-                    reshapeHeld(event.getX(index), event.getY(index))
-                    return true
-                }
-                if (holdTracking) {
-                    for (h in 0 until event.historySize) {
-                        recordHoldPoint(event.getHistoricalX(index, h), event.getHistoricalY(index, h))
-                    }
-                    recordHoldPoint(event.getX(index), event.getY(index))
-                }
-                if (circleTracking) trackCircle(event, index)
-                else if (holdTracking) trackHold(event.getX(index), event.getY(index), event.eventTime)
-                val strokeId = activeStrokeId ?: return false
-                if (latencyMonitoringEnabled) latency.addSamples(1 + event.historySize)
-                // Hold back the digitizer's near-stationary samples at contact,
-                // the same cluster withoutStationaryStart drops at pen-up, so
-                // the wet start already looks like the committed one.
-                var firstMove: MotionEvent? = null
-                if (holdingStationaryStart) {
-                    val x = event.getX(index)
-                    val y = event.getY(index)
-                    val threshold = wetStartHoldThreshold(strokeWidth) * currentScale()
-                    if (event.eventTime - stationaryStartTime > STATIONARY_START_MS) {
-                        holdingStationaryStart = false
-                    } else if (hypot(x - stationaryStartX, y - stationaryStartY) < threshold) {
-                        return true
-                    } else {
-                        holdingStationaryStart = false
-                        firstMove = eventWithActivePoint(event, pointerId, x, y)
-                    }
-                }
-                val inkEvent = if (stabilizingStroke) {
-                    stabilizedMoveEvent(event, pointerId)
-                } else firstMove ?: event
-                val sharpTurn = if (stabilizingStroke) {
-                    false
-                } else {
-                    val x = event.getX(index)
-                    val y = event.getY(index)
-                    val dx = if (lastStylusX.isFinite()) x - lastStylusX else 0f
-                    val dy = if (lastStylusY.isFinite()) y - lastStylusY else 0f
-                    val turn = shouldSuppressPrediction(lastStylusDx, lastStylusDy, dx, dy)
-                    if (hypot(dx, dy) >= 0.5f) {
-                        lastStylusDx = dx
-                        lastStylusDy = dy
-                        lastStylusX = x
-                        lastStylusY = y
-                    }
-                    turn
-                }
-                val compatStroke = compatWetStrokeId == strokeId
-                val refreshRate = displayHz
-                val fixedLeadMs = predictionLeadForRefresh(
-                    predictionLeadMs,
-                    refreshRate,
-                    vsyncBoundInk = compatStroke,
-                    measuredLatencyMs = measuredInkLatencyMs(event.eventTime),
-                    // The same clock as the event's timestamp.
-                    handlingDelayMs = (System.nanoTime() - event.eventTime * 1_000_000L) / 1e6,
-                )
-                // Automatic horizon on the compatible path: as far ahead as
-                // this sample will wait to be seen, from where it fell in the frame.
-                val maximumLeadMs = if (compatStroke && predictionLeadMs !in 1..MAX_LEAD_MS) {
-                    vsyncAlignedLeadMs(fixedLeadMs, event.eventTime * 1_000_000L, compatWet.lastVsyncNanos, refreshRate)
-                } else fixedLeadMs
-                var leadMs = predictionLeadForEvent(inkEvent, pointerId, maximumLeadMs)
-                if (sharpTurn || (stabilizingStroke && !streamingStabilizer.predictionAllowed)) {
-                    leadMs = 0
-                } else if (stabilizingStroke) {
-                    leadMs = stabilizedLeadMs(leadMs, stabilizer)
-                }
-                if (predictionEnabled) predictor.record(inkEvent)
-                // Turned, no prediction: the predictor's guess came back in a
-                // frame the turn had not been applied to, and its head shot
-                // off from the pen in a direction that followed the angle.
-                val rawPrediction = if (predictionEnabled && leadMs > 0 && viewRotation == 0f) predictor.predict() else null
-                val predicted = rawPrediction?.let { predictionAtLead(inkEvent, it, leadMs.toLong()) }
-                try {
-                    if (latencyMonitoringEnabled && predicted != null) {
-                        // Ground truth for the tip's steadiness: the distance
-                        // the prediction reaches past the newest real sample.
-                        latency.addPredictionLead(
-                            (predicted.eventTime - event.eventTime).toDouble(),
-                        )
-                    }
-                    // Where the front buffer is not what the panel shows, it
-                    // still renders; spare it the prediction it would redraw on
-                    // every sample, and a stale head when HWUI does reveal it.
-                    withWetEvent(inkEvent) { screen ->
-                        val head = if (compatStroke) null else predicted?.let(::wetEvent)
-                        try {
-                            wet.addToStroke(screen, pointerId, strokeId, head)
-                        } finally {
-                            if (head != null && head !== predicted) head.recycle()
-                        }
-                        // The prediction is already part of the compatible
-                        // stroke. A separate head View would put every pen
-                        // frame back into the window the surface avoids.
-                        // Turned there is no prediction, so [predicted] is
-                        // only ever passed in the upright frame it was made in.
-                        if (compatStroke) compatWet.add(strokeId, screen, pointerId, predicted)
-                    }
-                    if (!compatStroke) {
-                        updatePredictionHead(inkEvent, predicted, pointerId, leadMs)
-                        updateSubframe(inkEvent, pointerId)
-                    }
-                } finally {
-                    if (predicted !== rawPrediction) predicted?.recycle()
-                    rawPrediction?.recycle()
-                    if (inkEvent !== event) inkEvent.recycle()
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                val pointerId = activeStylusPointer ?: return false
-                // A palm/finger lifting must not finish the stylus stroke.
-                if (event.getPointerId(event.actionIndex) != pointerId) return true
-                finishGestureTrail(event)
-                predictionHead.clear(); subframe.clear(); subframeTrack.reset()
-                if (heldShape != null) {
-                    finishHeldShape()
-                    endStylus()
-                    return true
-                }
-                if (readingWithButton) {
-                    // Include the lift position even when no final MOVE was delivered.
-                    updateReadButtonCapture(event, event.actionIndex)
-                    when (val result = readButtonGesture.finish()) {
-                        ReadButtonGesture.Result.Capture -> finishCapture()
-                        is ReadButtonGesture.Result.Select -> {
-                            val page = document.pages.getOrNull(result.end.page)
-                            val source = pdf
-                            if (page?.background == PageBackground.PDF && source != null) {
-                                selectingPage = result.end.page
-                                selectionAnchor = RectF(result.start.x, result.start.y,
-                                    result.start.x, result.start.y)
-                                requestSelection(source, page.pdfPageIndex,
-                                    RectF(result.start.x, result.start.y, result.start.x, result.start.y),
-                                    RectF(result.end.x, result.end.y, result.end.x, result.end.y))
-                            } else {
-                                readButtonGesture.reset()
-                            }
-                        }
-                        null -> Unit
-                    }
-                    endStylus()
-                    return true
-                }
-                pendingTextPlacement?.let { position ->
-                    endStylus()
-                    onTextRequested?.invoke(position.first, position.second, position.third)
-                    return true
-                }
-                if (pendingTextEdit) {
-                    // After the lift, so the dialog cannot take ACTION_UP from the canvas.
-                    pendingTextEdit = false
-                    endStylus()
-                    onEditTextBox?.invoke()
-                    return true
-                }
-                if (capturing) {
-                    finishCapture()
-                    endStylus()
-                    return true
-                }
-                if (vertexInputs != null) {
-                    finishVertexDrag()
-                    endStylus()
-                    return true
-                }
-                if (polyPoints.isNotEmpty() && shapeKind == ShapeKind.POLYGON) {
-                    endStylus()
-                    return true
-                }
-                if (movingLasso) {
-                    finishLassoMove()
-                    endStylus()
-                    return true
-                }
-                if (drawingLasso) {
-                    finishLasso()
-                    endStylus()
-                    return true
-                }
-                if (drawingShape) {
-                    finishShape()
-                    endStylus()
-                    return true
-                }
-                if (movingImage || resizingImage) {
-                    val resized = resizingImage
-                    movingImage = false
-                    resizingImage = false
-                    selectedImagePage?.let { afterEdit(it) }
-                    // A text box made bigger or smaller wraps its text to the new
-                    // width rather than keeping it stretched; the host draws it again.
-                    val image = selectedImage
-                    if (resized && image?.textContent != null) {
-                        onTextBoxResized?.invoke(image)
-                    }
-                    endStylus()
-                    return true
-                }
-                if (selectingText) {
-                    // A quick tap that did not travel is also how a link is
-                    // followed; the word it selected is dropped if it was one.
-                    val pointer = event.actionIndex
-                    val tapped = event.eventTime - readPressTime < LINK_TAP_MS &&
-                        hypot(event.getX(pointer) - pressX, event.getY(pointer) - pressY) < touchSlop
-                    if (tapped) followLinkAt(selectingPage, pressX, pressY)
-                    endStylus()
-                    return true
-                }
-                if (erasing) {
-                    eraseAlong(event, event.actionIndex, force = true)
-                    finishEraseGesture()
-                    endStylus()
-                    if (tool == Tool.ERASER) onEraseFinished?.invoke()
-                    return true
-                }
-                activeStrokeId?.let { strokeId ->
-                    wetStarts[strokeId]?.liftedNanos = if (latency.enabled) System.nanoTime() else 0L
-                    val pointerIndex = event.findPointerIndex(pointerId)
-                    val penStroke = tool.isFreehandPen()
-                    if (stabilizingStroke) {
-                        stabilizedHistoryEvent(event, pointerId, endingStroke = true)?.let { history ->
-                            try {
-                                if (predictionEnabled) predictor.record(history)
-                                withWetEvent(history) {
-                                    wet.addToStroke(it, pointerId, strokeId, null)
-                                    if (compatWetStrokeId == strokeId) compatWet.add(strokeId, it, pointerId, null)
-                                }
-                            } finally { history.recycle() }
-                        }
-                    }
-                    val unstable = penStroke && pointerIndex >= 0 && if (stabilizingStroke) {
-                        streamingStabilizer.shouldRejectLift(
-                            event.getX(pointerIndex), event.getY(pointerIndex))
-                    } else {
-                        lastStylusX.isFinite() && unstableLift(
-                            event.getX(pointerIndex) - lastStylusX,
-                            event.getY(pointerIndex) - lastStylusY, lastStylusDx, lastStylusDy)
-                    }
-                    val end = when {
-                        stabilizingStroke -> stabilizedFinalEvent(
-                            event,
-                            pointerId,
-                            rejectPosition = unstable,
-                        )
-                        unstable -> eventWithActivePoint(event, pointerId, lastStylusX, lastStylusY)
-                        else -> event
-                    }
-                    try {
-                        if (predictionEnabled) predictor.record(end)
-                        pendingStrokeCommits.add(strokeId)
-                        withWetEvent(end) {
-                            wet.finishStroke(it, pointerId, strokeId)
-                            if (compatWetStrokeId == strokeId) compatWet.finish(strokeId, it, pointerId)
-                        }
-                    } finally {
-                        if (end !== event) end.recycle()
-                    }
-                }
-                endStylus()
-                return true
-            }
-
-            MotionEvent.ACTION_CANCEL -> {
-                if (gestureTrail) {
-                    gestureTrail = false
-                    gestureTrailView.lift()
-                }
-                if (readingWithButton) {
-                    readButtonGesture.reset()
-                    capturing = false
-                    captureRect.setEmpty()
-                }
-                predictionHead.clear(); subframe.clear(); subframeTrack.reset()
-                if (heldShape != null) {
-                    heldShape = null
-                    dry.invalidate()
-                }
-                if (predictionEnabled && activeStrokeId != null) predictor.record(event)
-                activeStrokeId?.let { id -> withWetEvent(event) { wet.cancelStroke(id, it) } }
-                cancelCompatWet(activeStrokeId)
-                if (erasing) finishEraseGesture()
-                endStylus()
-                return true
-            }
-        }
-        return false
-    }
-
-    private fun ensureStabilizedPointerCapacity(count: Int) {
-        if (stabilizedPointerProperties.size >= count) return
-        stabilizedPointerProperties = Array(count) { MotionEvent.PointerProperties() }
-        stabilizedPointerCoordinates = Array(count) { MotionEvent.PointerCoords() }
-    }
-
-    private fun eventWithActivePoint(
-        event: MotionEvent,
-        pointerId: Int,
-        x: Float,
-        y: Float,
-        pressure: Float? = null,
-    ): MotionEvent {
-        ensureStabilizedPointerCapacity(event.pointerCount)
-        for (i in 0 until event.pointerCount) {
-            event.getPointerProperties(i, stabilizedPointerProperties[i])
-            event.getPointerCoords(i, stabilizedPointerCoordinates[i])
-            if (event.getPointerId(i) == pointerId) {
-                stabilizedPointerCoordinates[i].x = x
-                stabilizedPointerCoordinates[i].y = y
-                if (pressure != null) stabilizedPointerCoordinates[i].pressure = pressure
-            }
-        }
-        return MotionEvent.obtain(
-            event.downTime,
-            event.eventTime,
-            event.action,
-            event.pointerCount,
-            stabilizedPointerProperties,
-            stabilizedPointerCoordinates,
-            event.metaState,
-            event.buttonState,
-            event.xPrecision,
-            event.yPrecision,
-            event.deviceId,
-            event.edgeFlags,
-            event.source,
-            event.flags,
-        )
-    }
-
-    /** Rebuilds one MOVE while preserving every historical S Pen sample. */
-    private fun stabilizedMoveEvent(event: MotionEvent, pointerId: Int): MotionEvent {
-        val activeIndex = event.findPointerIndex(pointerId)
-        if (activeIndex < 0) return MotionEvent.obtain(event)
-        val result = stabilizedHistoryEvent(event, pointerId)
-        if (result == null) {
-            streamingStabilizer.add(
-                event.getX(activeIndex), event.getY(activeIndex), event.eventTime)
-            val pressure = pressureStabilizer.add(
-                event.getPressure(activeIndex), event.eventTime)
-            return eventWithActivePoint(
-                event, pointerId, streamingStabilizer.x, streamingStabilizer.y, pressure)
-        }
-
-        for (i in 0 until event.pointerCount) {
-            event.getPointerCoords(i, stabilizedPointerCoordinates[i])
-        }
-        streamingStabilizer.add(event.getX(activeIndex), event.getY(activeIndex), event.eventTime)
-        val pressure = pressureStabilizer.add(
-            event.getPressure(activeIndex), event.eventTime)
-        stabilizedPointerCoordinates[activeIndex].x = streamingStabilizer.x
-        stabilizedPointerCoordinates[activeIndex].y = streamingStabilizer.y
-        stabilizedPointerCoordinates[activeIndex].pressure = pressure
-        result.addBatch(event.eventTime, stabilizedPointerCoordinates, event.metaState)
-        return result
-    }
-
-    /** Converts only history; ACTION_UP's current sample is finalized separately. */
-    private fun stabilizedHistoryEvent(
-        event: MotionEvent,
-        pointerId: Int,
-        endingStroke: Boolean = false,
-    ): MotionEvent? {
-        if (event.historySize == 0) return null
-        val activeIndex = event.findPointerIndex(pointerId)
-        if (activeIndex < 0) return null
-        ensureStabilizedPointerCapacity(event.pointerCount)
-        for (i in 0 until event.pointerCount) {
-            event.getPointerProperties(i, stabilizedPointerProperties[i])
-            event.getHistoricalPointerCoords(i, 0, stabilizedPointerCoordinates[i])
-        }
-        val firstX = event.getHistoricalX(activeIndex, 0)
-        val firstY = event.getHistoricalY(activeIndex, 0)
-        val firstTime = event.getHistoricalEventTime(0)
-        val rejectFirst = endingStroke && streamingStabilizer.shouldRejectLift(firstX, firstY)
-        if (!rejectFirst) {
-            streamingStabilizer.add(
-                firstX,
-                firstY,
-                firstTime,
-                finalSample = endingStroke && event.historySize == 1,
-            )
-        }
-        val firstPressure = pressureStabilizer.add(
-            event.getHistoricalPressure(activeIndex, 0),
-            firstTime,
-            finalSample = endingStroke && event.historySize == 1,
-        )
-        stabilizedPointerCoordinates[activeIndex].x = streamingStabilizer.x
-        stabilizedPointerCoordinates[activeIndex].y = streamingStabilizer.y
-        stabilizedPointerCoordinates[activeIndex].pressure = firstPressure
-        val result = MotionEvent.obtain(
-            event.downTime,
-            event.getHistoricalEventTime(0),
-            MotionEvent.ACTION_MOVE,
-            event.pointerCount,
-            stabilizedPointerProperties,
-            stabilizedPointerCoordinates,
-            event.metaState,
-            event.buttonState,
-            event.xPrecision,
-            event.yPrecision,
-            event.deviceId,
-            event.edgeFlags,
-            event.source,
-            event.flags,
-        )
-        for (history in 1 until event.historySize) {
-            for (i in 0 until event.pointerCount) {
-                event.getHistoricalPointerCoords(i, history, stabilizedPointerCoordinates[i])
-            }
-            val rawX = event.getHistoricalX(activeIndex, history)
-            val rawY = event.getHistoricalY(activeIndex, history)
-            val time = event.getHistoricalEventTime(history)
-            val reject = endingStroke && streamingStabilizer.shouldRejectLift(rawX, rawY)
-            if (!reject) {
-                streamingStabilizer.add(
-                    rawX,
-                    rawY,
-                    time,
-                    finalSample = endingStroke && history == event.historySize - 1,
-                )
-            }
-            val pressure = pressureStabilizer.add(
-                event.getHistoricalPressure(activeIndex, history),
-                time,
-                finalSample = endingStroke && history == event.historySize - 1,
-            )
-            stabilizedPointerCoordinates[activeIndex].x = streamingStabilizer.x
-            stabilizedPointerCoordinates[activeIndex].y = streamingStabilizer.y
-            stabilizedPointerCoordinates[activeIndex].pressure = pressure
-            result.addBatch(
-                time, stabilizedPointerCoordinates, event.metaState)
-        }
-        return result
-    }
-
-    private fun stabilizedFinalEvent(
-        event: MotionEvent,
-        pointerId: Int,
-        rejectPosition: Boolean,
-    ): MotionEvent {
-        val index = event.findPointerIndex(pointerId)
-        if (index < 0) return MotionEvent.obtainNoHistory(event)
-        if (!rejectPosition) {
-            streamingStabilizer.add(
-                event.getX(index), event.getY(index), event.eventTime, finalSample = true)
-        }
-        val pressure = pressureStabilizer.add(
-            event.getPressure(index), event.eventTime, finalSample = true)
-        return eventWithActivePoint(
-            event,
-            pointerId,
-            streamingStabilizer.x,
-            streamingStabilizer.y,
-            pressure,
-        )
-    }
-
-    /** Feeds every real historical sample to the common raw/stabilized gate. */
-    private fun predictionLeadForEvent(
-        event: MotionEvent,
-        pointerId: Int,
-        maximumLeadMs: Int,
-    ): Int {
-        val index = event.findPointerIndex(pointerId)
-        if (index < 0) return 0
-        for (history in 0 until event.historySize) {
-            predictionPolicy.add(
-                event.getHistoricalX(index, history),
-                event.getHistoricalY(index, history),
-                event.getHistoricalEventTime(history),
-                maximumLeadMs,
-            )
-        }
-        return predictionPolicy.add(
-            event.getX(index),
-            event.getY(index),
-            event.eventTime,
-            maximumLeadMs,
-        )
-    }
-
-    /**
-     * Feeds every sample of the event, history included, to the sub-frame
-     * track and shows how far the pen will have gone by the next frame.
-     */
-    /** Whether motion blur's writing streak is drawn now: on 60 Hz screens, or everywhere where developer mode asks. */
-    private fun inkStreakNow(): Boolean {
-        val blur = MotionPrefs.blurs(BlurPart.INK)
-        return autoInkStreak(blur, displayHz) || (blur && InkTuning.streakAtAllRates)
-    }
-
-    private fun updateSubframe(real: MotionEvent, pointerId: Int) {
-        // Motion blur's Writing part draws the same streak when the pen has
-        // none of its own: read here, a field each, nothing allocated.
-        subframe.autoBlur = inkStreakNow()
-        subframe.blurStrength = MotionPrefs.blurStrength
-        if (subframe.active == SUBFRAME_OFF) return
-        // Decoration only, and a redraw of its own every pen frame: battery
-        // saver goes without it. The setting itself is left as chosen.
-        if (InteractionGovernor.powerSave || !softPredictionHead || viewRotation != 0f ||
-            !tool.isFreehandPen() || tool.isDabbed() || !tool.takesRoundHead() || dottedPattern != 0) {
-            subframe.clear()
-            return
-        }
-        val index = real.findPointerIndex(pointerId)
-        if (index < 0) return
-        for (h in 0 until real.historySize) {
-            subframeTrack.add(real.getHistoricalX(index, h), real.getHistoricalY(index, h), real.getHistoricalEventTime(h))
-        }
-        subframeTrack.add(real.getX(index), real.getY(index), real.eventTime)
-        val frameMs = 1000f / displayHz
-        val lead = subframeTrack.lead(frameMs) ?: run { subframe.clear(); return }
-        val pressureScale = if (tool == Tool.PRESSURE_PEN || tool == Tool.VANISHING_PEN) {
-            0.35f + real.getPressure(index).coerceIn(0f, 1f) * 0.65f
-        } else 1f
-        subframe.show(real.getX(index), real.getY(index), lead[0], lead[1], wetColorArgb,
-            strokeWidth * currentScale() * pressureScale)
-    }
-
-    private fun updatePredictionHead(
-        real: MotionEvent,
-        predicted: MotionEvent?,
-        pointerId: Int,
-        leadMs: Int,
-    ) {
-        if (predicted == null || !softPredictionHead || !predictionPolicy.shouldShowSoftHead(leadMs) ||
-            !tool.isFreehandPen() || tool.isDabbed() || !tool.takesRoundHead() || dottedPattern != 0
-        ) {
-            predictionHead.clear()
-            return
-        }
-        val realIndex = real.findPointerIndex(pointerId)
-        val predictedIndex = predicted.findPointerIndex(pointerId)
-        if (realIndex < 0 || predictedIndex < 0) {
-            predictionHead.clear()
-            return
-        }
-        val pressureScale = if (tool == Tool.PRESSURE_PEN || tool == Tool.VANISHING_PEN) {
-            0.35f + real.getPressure(realIndex).coerceIn(0f, 1f) * 0.65f
-        } else 1f
-        predictionHead.show(
-            real.getX(realIndex),
-            real.getY(realIndex),
-            predicted.getX(predictedIndex),
-            predicted.getY(predictedIndex),
-            wetColorArgb,
-            strokeWidth * currentScale() * pressureScale,
-        )
-    }
-
-    /**
-     * MotionEventPredictor has no horizon argument. Keep its filtered direction,
-     * but interpolate an overlong result back to the selected adaptive lead.
-     */
-    private fun predictionAtLead(
-        real: MotionEvent,
-        predicted: MotionEvent,
-        leadMs: Long,
-    ): MotionEvent {
-        val fraction = predictionLeadFraction(real.eventTime, predicted.eventTime, leadMs)
-        if (fraction >= 1f) return predicted
-        // Grown once for a palm resting beside the pen, then reused: obtain reads only the first pointerCount.
-        if (predictedPointerProperties.size < predicted.pointerCount) {
-            predictedPointerProperties = Array(predicted.pointerCount) { MotionEvent.PointerProperties() }
-            predictedPointerCoordinates = Array(predicted.pointerCount) { MotionEvent.PointerCoords() }
-        }
-        val properties = predictedPointerProperties
-        val coordinates = predictedPointerCoordinates
-        for (i in 0 until predicted.pointerCount) {
-            predicted.getPointerProperties(i, properties[i])
-            predicted.getPointerCoords(i, coordinates[i])
-            val realIndex = real.findPointerIndex(properties[i].id)
-            if (realIndex < 0) continue
-            val realX = real.getX(realIndex)
-            val realY = real.getY(realIndex)
-            coordinates[i].x = realX + (coordinates[i].x - realX) * fraction
-            coordinates[i].y = realY + (coordinates[i].y - realY) * fraction
-        }
-        return MotionEvent.obtain(
-            real.downTime,
-            real.eventTime + leadMs,
-            MotionEvent.ACTION_MOVE,
-            predicted.pointerCount,
-            properties,
-            coordinates,
-            predicted.metaState,
-            predicted.buttonState,
-            predicted.xPrecision,
-            predicted.yPrecision,
-            predicted.deviceId,
-            predicted.edgeFlags,
-            predicted.source,
-            predicted.flags,
-        )
-    }
-
-    private fun endStylus() {
-        removeCallbacks(holdReady)
-        if (holdTracking) {
-            holdTracking = false
-            recognizeOnFinish = activeStrokeId != null &&
-                SystemClock.uptimeMillis() - holdSince >= CIRCLE_HOLD_MS
-            // Kept with the stroke too: the next one may start before this one is handed back.
-            activeStrokeId?.let { wetStarts[it]?.recognize = recognizeOnFinish }
-        }
-        readingWithButton = false
-        pendingTextPlacement = null
-        if (circleTracking) {
-            circleTracking = false
-            removeCallbacks(circleHold)
-            lassoPath.clear()
-        }
-        selectingText = false
-        if (activeStylusPointer != null) onDrawingChanged?.invoke(false)
-        predictionHead.clear(); subframe.clear(); subframeTrack.reset()
-        activeStylusPointer = null
-        if (Build.VERSION.SDK_INT >= 35) {
-            // Let an idle note fall back to the display's normal adaptive rate.
-            requestedFrameRate = REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE
-        }
-        penWorking(false)
-        // A pen stroke on its way back from Ink redraws the page when it lands
-        // (afterEdit). Redrawing it at the lift as well recorded every page on
-        // screen once more per stroke, with nothing new on them to show.
-        val landing = activeStrokeId?.let { it in pendingStrokeCommits } == true
-        activeStrokeId = null
-        stabilizingStroke = false
-        lastStylusX = Float.NaN
-        lastStylusY = Float.NaN
-        lastStylusDx = 0f
-        lastStylusDy = 0f
-        cancelEraseFrame()
-        partialEraseBatch.reset()
-        eraseTransaction.reset()
-        erasing = false
-        eraseChanged = false
-        activeEraseGroup = 0L
-        hasLastErasePoint = false
-        compatWet.hideCursor()
-        if (!landing) dry.postInvalidateOnAnimation()
-        if (pendingClose != null) completePendingClose()
-    }
-
-    private fun onFingers(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            suppressScaleUntilGestureEnd = false
-        }
-        if (event.pointerCount >= 3 && !suppressScaleUntilGestureEnd) {
-            // ScaleGestureDetector otherwise zooms the page with its first two
-            // pointers while all three are opening, closing or turning something else.
-            val cancel = MotionEvent.obtain(event)
-            cancel.action = MotionEvent.ACTION_CANCEL
-            try {
-                scaleDetector.onTouchEvent(cancel)
-            } finally {
-                cancel.recycle()
-            }
-            suppressScaleUntilGestureEnd = true
-        } else if (!suppressScaleUntilGestureEnd && !zoomLocked && twoFingers == TWO_ZOOM_PAN) {
-            scaleDetector.onTouchEvent(event)
-        }
-        trackVelocity(event)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                // Owned before the fling stops, so stopping it does not tell
-                // the host the page has come to rest for the moment between.
-                viewportInteracting = true
-                // Give the first MOVE room too, rather than waiting until it
-                // arrives to ask optional background work to yield.
-                holdMoving()
-                stopFling(resumeDetail = false)
-                pendingPinch = 1f
-                // A delayed idle refine may still be waiting from the previous
-                // viewport, or running: its meshes would land mid-gesture and
-                // have every tile on screen recorded again. Cancel it as soon
-                // as a new interaction begins; a page it was reading in is
-                // still kept (see refineVisiblePages).
-                cancelDetailWork()
-                onViewportInteractionChanged?.invoke(true)
-                val focus = focusOf(event, skipPointerIndex = -1)
-                lastFocusX = focus[0]
-                lastFocusY = focus[1]
-                lastFingerEventTime = event.eventTime
-                viewportSpeedPxPerSecond = 0f
-                viewportWasFast = false
-                gestureMaxPointers = 1
-                gestureStartTime = System.currentTimeMillis()
-                gestureStartScale = currentScale()
-                gestureMoved = 0f
-                have3Fingers = false
-                rotating3f = false
-                turnedThisGesture = false
-                turn3fSoFar = 0f
-                fingerAngleCount = 0
-                opened3fThisGesture = false
-                closed3fThisGesture = false
-                zooming = false
-                longPressFired = false
-                if (onLongPressCanvas != null) postDelayed(fingerLongPress, LONG_PRESS_MS)
-                return true
-            }
-
-            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
-                removeCallbacks(fingerLongPress)
-                stopFling(resumeDetail = false)
-                // Whatever the detector made of the old set of fingers is not
-                // a factor between this set's spread and the next.
-                pendingPinch = 1f
-                gestureMaxPointers = maxOf(gestureMaxPointers, event.pointerCount)
-                // A second finger is the start of a pinch, and from here until
-                // the hand lifts the page is drawn from what is already in hand.
-                if (event.pointerCount >= 2) zooming = true
-                // The centroid jumps when a finger joins or leaves, so re-anchor
-                // instead of translating by that jump - and don't count the jump
-                // itself as movement for the tap check below.
-                val focus = focusOf(event, skipPointerIndex = leavingIndex(event))
-                lastFocusX = focus[0]
-                lastFocusY = focus[1]
-                // A pointer-count change is a fresh anchor; never compare its
-                // centroid/spread with the previous set of fingers.
-                have3Fingers = false
-                fingerAngleCount = 0
-                endNoteTurn()
-                return true
-            }
-
-            MotionEvent.ACTION_MOVE -> {
-                // Taken first, so a sample that returns early below never
-                // leaves its factor for the next one.
-                val pinch = pendingPinch
-                pendingPinch = 1f
-                gestureMaxPointers = maxOf(gestureMaxPointers, event.pointerCount)
-                val focus = focusOf(event, skipPointerIndex = -1)
-                val moved = hypot(focus[0] - lastFocusX, focus[1] - lastFocusY)
-                gestureMoved += moved
-                val elapsed = (event.eventTime - lastFingerEventTime).coerceAtLeast(1L)
-                val wasFast = viewportWasFast
-                viewportSpeedPxPerSecond = moved * 1000f / elapsed
-                viewportWasFast = viewportSpeedPxPerSecond > FAST_VIEWPORT_PX_PER_SECOND
-                lastFingerEventTime = event.eventTime
-                if (wasFast && !viewportWasFast) prioritizePdf(movingPdfRadius(false, InteractionGovernor.thermalStatus))
-
-                // Three fingers are a zone the page itself never used, so they
-                // never pan or zoom it - they only ever move the reference
-                // panel, or, held still, redo.
-                if (event.pointerCount >= 3) {
-                    if (!threeFingerGestures) {
-                        lastFocusX = focus[0]
-                        lastFocusY = focus[1]
-                        return true
-                    }
-                    val rawFocus = rawFingerFocus(event)
-                    // Turning the hand turns the note; sliding it up or down opens or closes the panel.
-                    if (have3Fingers && trackNoteTurn(event)) {
-                        recordFingerAngles(event)
-                        lastFocusX = focus[0]
-                        lastFocusY = focus[1]
-                        return true
-                    }
-                    if (!have3Fingers) {
-                        have3Fingers = true
-                        gestureStart3fY = rawFocus[1]
-                    } else if (referenceOpen) {
-                        // The panel is already open, and this is the page under
-                        // it or the panel itself: the same drag that opened it,
-                        // the other way up, puts it away. The panel is moved by
-                        // its top bar and sized by its corners, never by three
-                        // fingers, so nothing else here wants them going down.
-                        if (!closed3fThisGesture && rawFocus[1] - gestureStart3fY > OPEN_DRAG_PX) {
-                            onCloseReference?.invoke()
-                            closed3fThisGesture = true
-                        }
-                    } else if (!opened3fThisGesture && gestureStart3fY - rawFocus[1] > OPEN_DRAG_PX) {
-                        onOpenReference?.invoke(focus[0], focus[1])
-                        opened3fThisGesture = true
-                    }
-                    recordFingerAngles(event)
-                    lastFocusX = focus[0]
-                    lastFocusY = focus[1]
-                    return true
-                }
-
-                if (suppressScaleUntilGestureEnd) {
-                    lastFocusX = focus[0]
-                    lastFocusY = focus[1]
-                    return true
-                }
-                val panAllowed = if (event.pointerCount == 1) oneFinger == FINGER_SCROLL
-                    else twoFingers != TWO_IGNORED
-                if (panAllowed && event.pointerCount == 1 && atDocumentEnd && onPullForPage != null) {
-                    val along = if (document.layoutMode == PageLayoutMode.HORIZONTAL) focus[0] - lastFocusX
-                        else focus[1] - lastFocusY
-                    pullPastEnd = (pullPastEnd - along).coerceAtLeast(0f)
-                    val armed = pullPastEnd > PULL_FOR_PAGE_PX * resources.displayMetrics.density
-                    if (armed != pullArmed) { pullArmed = armed; onPullForPage?.invoke(armed) }
-                } else if (!atDocumentEnd) pullPastEnd = 0f
-                val pans = panAllowed && (!scaleDetector.isInProgress || event.pointerCount > 1)
-                val multiplier = if (event.pointerCount == 1) {
-                    viewportPanMultiplier.coerceIn(0.5f, 3f)
-                } else {
-                    1f
-                }
-                // Scale about where the fingers were and carry that point to
-                // where they are, together; without a pan the zoom stays
-                // about the old centroid, as it did before.
-                val toX = if (pans) lastFocusX + (focus[0] - lastFocusX) * multiplier else lastFocusX
-                val toY = if (pans) lastFocusY + (focus[1] - lastFocusY) * multiplier else lastFocusY
-                if (pinch != 1f || toX != lastFocusX || toY != lastFocusY) {
-                    documentToScreen.getValues(matrixValues)
-                    viewportState[0] = matrixValues[Matrix.MSCALE_X]
-                    viewportState[1] = matrixValues[Matrix.MTRANS_X]
-                    viewportState[2] = matrixValues[Matrix.MTRANS_Y]
-                    pinchStep(viewportState, pinch, lastFocusX, lastFocusY, toX, toY)
-                    matrixValues[Matrix.MSCALE_X] = viewportState[0]
-                    matrixValues[Matrix.MSCALE_Y] = viewportState[0]
-                    matrixValues[Matrix.MTRANS_X] = viewportState[1]
-                    matrixValues[Matrix.MTRANS_Y] = viewportState[2]
-                    documentToScreen.setValues(matrixValues)
-                    holdMoving()
-                    onTransformChanged()
-                }
-                lastFocusX = focus[0]
-                lastFocusY = focus[1]
-                return true
-            }
-
-            MotionEvent.ACTION_UP -> {
-                removeCallbacks(fingerLongPress)
-                endNoteTurn()
-                if (pullArmed) {
-                    pullArmed = false
-                    pullPastEnd = 0f
-                    // The hand is off: without this the page stayed "held"
-                    // after a pull for a new page, and PDF detail with it.
-                    viewportInteracting = false
-                    zooming = false
-                    releaseVelocity()
-                    releaseMoving()
-                    suppressScaleUntilGestureEnd = false
-                    resumeViewportDetail()
-                    onViewportInteractionChanged?.invoke(false)
-                    onPullForPage?.invoke(false)
-                    addPage(document.pages.lastIndex)
-                    scrollToPage(document.pages.lastIndex)
-                    return true
-                }
-                pullPastEnd = 0f
-                val endedZoom = zooming
-                val openedLink = !longPressFired && (unfoldTap(event) || attachmentTap(event) || objectLinkTap(event) ||
-                    maybeOpenPdfLink(event.x, event.y))
-                // Three fingers never move the page, so they never fling it: the
-                // last finger off after moving the reference panel flung the
-                // page inside it, which read as the panel jumping on release.
-                if (!openedLink && flingsOnLift(gestureMaxPointers, gestureStartScale, currentScale())) startFling()
-                viewportInteracting = false
-                viewportSpeedPxPerSecond = 0f
-                viewportWasFast = false
-                releaseVelocity()
-                // A fling keeps the page moving; it lets go when it ends.
-                if (!flinging) releaseMoving()
-                if (!openedLink && !longPressFired) maybeHandleTap()
-                endZoom()
-                if (!endedZoom && !flinging) resumeViewportDetail()
-                // A real fling keeps moving the page after the hand lifts, so
-                // keep the expensive live glass recording paused until it ends.
-                if (!flinging) onViewportInteractionChanged?.invoke(false)
-                suppressScaleUntilGestureEnd = false
-                return true
-            }
-
-            MotionEvent.ACTION_CANCEL -> {
-                removeCallbacks(fingerLongPress)
-                endNoteTurn()
-                val endedZoom = zooming
-                viewportInteracting = false
-                viewportSpeedPxPerSecond = 0f
-                viewportWasFast = false
-                releaseVelocity()
-                releaseMoving()
-                endZoom()
-                if (!endedZoom) resumeViewportDetail()
-                onViewportInteractionChanged?.invoke(false)
-                suppressScaleUntilGestureEnd = false
-                return true
-            }
-        }
-        return true
-    }
-
-    /** The finger gesture ends where a pen takes over: the page is no longer held or moving. */
-    private fun endFingerGestureForPen() {
-        removeCallbacks(fingerLongPress)
-        pendingPinch = 1f
-        viewportInteracting = false
-        viewportSpeedPxPerSecond = 0f
-        viewportWasFast = false
-        releaseMoving()
-        suppressScaleUntilGestureEnd = false
-        onViewportInteractionChanged?.invoke(false)
-    }
-
-    private fun objectLinkTap(event: MotionEvent): Boolean {
-        val duration = System.currentTimeMillis() - gestureStartTime
-        if (gestureMaxPointers != 1 || duration >= TAP_MAX_MS || gestureMoved >= TAP_SLOP_PX) return false
-        return followObjectLink(event.x, event.y)
-    }
-
-    private fun unfoldTap(event: MotionEvent): Boolean {
-        val duration = System.currentTimeMillis() - gestureStartTime
-        if (gestureMaxPointers != 1 || duration >= TAP_MAX_MS || gestureMoved >= TAP_SLOP_PX) return false
-        return unfoldAt(event.x, event.y)
-    }
-
-    /** A short one-finger tap follows a portable, pre-indexed PDF link. */
-    private fun maybeOpenPdfLink(screenX: Float, screenY: Float): Boolean {
-        val duration = System.currentTimeMillis() - gestureStartTime
-        if (gestureMaxPointers != 1 || duration >= TAP_MAX_MS || gestureMoved >= TAP_SLOP_PX) {
-            return false
-        }
-        scratch[0] = screenX
-        scratch[1] = screenY
-        screenToDocument.mapPoints(scratch)
-        val pageIndex = document.pageAt(scratch[0], scratch[1])
-        val page = document.pages.getOrNull(pageIndex) ?: return false
-        val source = pdf ?: return false
-        if (page.background != PageBackground.PDF || page.pdfPageIndex !in 0 until source.pageCount) {
-            return false
-        }
-        pageLocalInto(screenX, screenY, pageIndex, pageProbe)
-        val link = source.indexedLinkAt(
-            page.pdfPageIndex,
-            pageProbe[0],
-            pageProbe[1],
-            touchSlop / currentScale().coerceAtLeast(0.001f),
-        ) ?: return false
-        if (link is PdfLink.Web) {
-            val open = onLinkUrl ?: return false
-            open(link.url)
-            performClick()
-            return true
-        }
-        val targetPdfPage = (link as PdfLink.Page).pdfPageIndex
-        val targetDocumentPage = document.pages.indexOfFirst {
-            it.background == PageBackground.PDF && it.pdfPageIndex == targetPdfPage
-        }
-        if (targetDocumentPage < 0) return false
-        jumpToPage(targetDocumentPage)
-        performClick()
-        return true
-    }
-
-    /**
-     * The hand has lifted: bring the page up to the size it is now drawn at.
-     *
-     * One repaint, which is what asks the PDF for the width and the tiles it
-     * now needs, and one refine, which rebuilds the stroke meshes at the
-     * fidelity the new zoom deserves. Everything that was skipped for the
-     * length of the pinch happens here, once.
-     */
-    private fun endZoom() {
-        if (!zooming) return
-        zooming = false
-        // Run the work suppressed during the gesture once, from its final
-        // viewport and scale, and publish the exact final toolbar value. A
-        // fling remains interactive until its last animation frame.
-        reportZoom(force = true)
-        if (!flinging) resumeViewportDetail()
-    }
-
-    private fun resumeViewportDetail() {
-        if (disposed) return
-        dry.postInvalidateOnAnimation()
-        scheduleStoppedPrefetch()
-        scheduleRefine()
-    }
-
-    /**
-     * Undo and redo: two or three fingers, tapped twice quickly in about the
-     * same place. Judged once the last finger lifts, against how many fingers
-     * were down at the gesture's widest - not how many are left by then.
-     */
-    private fun maybeHandleTap() {
-        val duration = System.currentTimeMillis() - gestureStartTime
-        if (gestureMaxPointers !in 1..3 || duration >= TAP_MAX_MS || gestureMoved >= TAP_SLOP_PX || turnedThisGesture) {
-            return
-        }
-        if (gestureMaxPointers == 1 && edgeTap(lastFocusX)) return
-        if (gestureMaxPointers == 1 && oneFingerDoubleTap == EDGE_NOTHING) return
-        val now = System.currentTimeMillis()
-        val sameSpot = hypot(lastFocusX - lastTapX, lastFocusY - lastTapY) < DOUBLE_TAP_SLOP_PX
-        if (lastTapFingers == gestureMaxPointers && now - lastTapTime < DOUBLE_TAP_MS && sameSpot) {
-            when (gestureMaxPointers) {
-                1 -> if (oneFingerDoubleTap != DOUBLE_TAP_ZOOM) {
-                    onEdgeAction?.invoke(oneFingerDoubleTap)
-                } else if (!zoomLocked) {
-                    if (fitScale > 0f && currentScale() > fitScale * 1.2f) fitWidth()
-                    else zoomBy(DOUBLE_TAP_ZOOM_FACTOR, lastFocusX, lastFocusY)
-                }
-                2 -> runTapAction(twoFingerTap)
-                3 -> if (threeFingerGestures) runTapAction(threeFingerTap)
-            }
-            lastTapFingers = 0
-        } else {
-            lastTapFingers = gestureMaxPointers
-            lastTapTime = now
-            lastTapX = lastFocusX
-            lastTapY = lastFocusY
-        }
-    }
-
-    /**
-     * One finger tapped at [x]: on the right edge of the page, it is counted
-     * towards a run of up to three. The run ends at its last tap that does
-     * something - at once, when no longer run would - or once the fingers
-     * have stayed off for [EDGE_TAP_GAP_MS]. True when the tap was the edge's.
-     */
-    private fun edgeTap(x: Float): Boolean {
-        if (onEdgeAction == null || edgeTapActions.all { it == EDGE_NOTHING }) return false
-        if (x < width - EDGE_TAP_ZONE_DP * resources.displayMetrics.density) return false
-        val now = SystemClock.uptimeMillis()
-        if (now - edgeTapTime > EDGE_TAP_GAP_MS) edgeTaps = 0
-        edgeTaps++
-        edgeTapTime = now
-        removeCallbacks(edgeTapsDone)
-        val longest = edgeTapActions.indexOfLast { it != EDGE_NOTHING } + 1
-        if (edgeTaps >= longest) fireEdgeTaps() else postDelayed(edgeTapsDone, EDGE_TAP_GAP_MS)
-        return true
-    }
-
-    private fun fireEdgeTaps() {
-        removeCallbacks(edgeTapsDone)
-        val count = edgeTaps
-        edgeTaps = 0
-        val action = edgeTapActions.getOrElse(count - 1) { EDGE_NOTHING }
-        if (action != EDGE_NOTHING) onEdgeAction?.invoke(action)
-    }
-
-    private fun runTapAction(action: Int) {
-        when (action) {
-            TAP_UNDO -> onUndo?.invoke()
-            TAP_REDO -> onRedo?.invoke()
-        }
-    }
-
-    /** Every pair of fingers' distance, averaged - one number for how spread the hand is. */
-    private fun averageSpread(event: MotionEvent): Float {
-        val n = event.pointerCount
-        if (n < 2) return 0f
-        var total = 0f
-        var pairs = 0
-        for (i in 0 until n) {
-            for (j in i + 1 until n) {
-                total += hypot(event.getX(i) - event.getX(j), event.getY(i) - event.getY(j))
-                pairs++
-            }
-        }
-        return if (pairs > 0) total / pairs else 0f
-    }
-
+    internal var curvePointerProperties = emptyArray<MotionEvent.PointerProperties>()
+    internal var curvePointerCoordinates = emptyArray<MotionEvent.PointerCoords>()
     // ---- inertia ------------------------------------------------------------
 
-    private fun trackVelocity(event: MotionEvent) {
+    internal fun trackVelocity(event: MotionEvent) {
         val tracker = velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
         tracker.addMovement(event)
     }
 
-    private fun releaseVelocity() {
+    internal fun releaseVelocity() {
         velocityTracker?.recycle()
         velocityTracker = null
     }
@@ -6283,11 +3663,11 @@ class InkCanvasView @JvmOverloads constructor(
      * read as a hold, a circle to select with, a scribble to erase with or a
      * shape, so the page gets the ink it was sent and loses none of its own.
      */
-    private val benchmarkInk = BenchmarkInk<Page, Stroke>()
+    internal val benchmarkInk = BenchmarkInk<Page, Stroke>()
     internal val benchWriting: Boolean get() = benchmarkInk.active
     internal val benchmarkStrokeCount: Int get() = benchmarkInk.size
     internal val benchmarkCommitsPending: Boolean get() = wetStarts.values.any { it.benchmarkSession != 0L }
-    private var dispatchingBenchmark = false
+    internal var dispatchingBenchmark = false
 
     internal fun beginBenchmarkInk(): Boolean {
         if (disposed || benchWriting || activeStylusPointer != null || pendingStrokeCommits.isNotEmpty() ||
@@ -6334,7 +3714,7 @@ class InkCanvasView @JvmOverloads constructor(
         Choreographer.getInstance().postFrameCallback(flingStep)
     }
 
-    private fun startFling() {
+    internal fun startFling() {
         val tracker = velocityTracker ?: return
         // Pinching ends with the fingers moving in opposite directions, which
         // averages into a velocity that has nothing to do with a flick.
@@ -6360,7 +3740,7 @@ class InkCanvasView @JvmOverloads constructor(
      * Ends a fling, if there is one. Any touch or pen landing calls this
      * first: a new contact always wins over the glide.
      */
-    private fun stopFling(resumeDetail: Boolean = true) {
+    internal fun stopFling(resumeDetail: Boolean = true) {
         val wasFlinging = flinging
         flinging = false
         Choreographer.getInstance().removeFrameCallback(flingStep)
@@ -6380,7 +3760,7 @@ class InkCanvasView @JvmOverloads constructor(
      * still move the page by even steps, which is what reads as smooth at
      * 60Hz. The step after a long frame is clamped (see [flingDt]).
      */
-    private val flingStep = object : Choreographer.FrameCallback {
+    internal val flingStep = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!flinging || disposed) return
             val dt = flingStepSeconds(frameTimeNanos, flingLastNanos, displayHz)
@@ -6415,15 +3795,15 @@ class InkCanvasView @JvmOverloads constructor(
         }
     }
 
-    private fun leavingIndex(event: MotionEvent): Int =
+    internal fun leavingIndex(event: MotionEvent): Int =
         if (event.actionMasked == MotionEvent.ACTION_POINTER_UP) event.actionIndex else -1
 
-    private val focus = FloatArray(2)
-    private val rawFocus = FloatArray(2)
-    private val scratch = FloatArray(2)
+    internal val focus = FloatArray(2)
+    internal val rawFocus = FloatArray(2)
+    internal val scratch = FloatArray(2)
 
     /** Each finger's angle about the hand's centre, in screen terms, for the next [trackNoteTurn]. */
-    private fun recordFingerAngles(event: MotionEvent) {
+    internal fun recordFingerAngles(event: MotionEvent) {
         val screen = screenEvent ?: event
         val count = min(screen.pointerCount, MAX_TURN_POINTERS)
         handCentre(screen)
@@ -6434,10 +3814,10 @@ class InkCanvasView @JvmOverloads constructor(
         fingerAngleCount = count
     }
 
-    private val handCentre = FloatArray(2)
+    internal val handCentre = FloatArray(2)
 
     /** The fingers' centre, in the screen's frame - the turn is measured there, not in the turning one. */
-    private fun handCentre(screen: MotionEvent) {
+    internal fun handCentre(screen: MotionEvent) {
         var x = 0f
         var y = 0f
         for (i in 0 until screen.pointerCount) {
@@ -6455,7 +3835,7 @@ class InkCanvasView @JvmOverloads constructor(
      * coordinates, because the view itself is what is turning. True while
      * the gesture is a turn.
      */
-    private fun trackNoteTurn(event: MotionEvent): Boolean {
+    internal fun trackNoteTurn(event: MotionEvent): Boolean {
         val handler = onRotateNote ?: return false
         if (fingerAngleCount == 0) return rotating3f
         val screen = screenEvent ?: event
@@ -6492,14 +3872,14 @@ class InkCanvasView @JvmOverloads constructor(
         return true
     }
 
-    private fun endNoteTurn() {
+    internal fun endNoteTurn() {
         if (!rotating3f) return
         rotating3f = false
         turn3fSoFar = 0f
         onRotateNoteEnd?.invoke()
     }
 
-    private fun rawFingerFocus(turned: MotionEvent): FloatArray {
+    internal fun rawFingerFocus(turned: MotionEvent): FloatArray {
         // Raw from the touch as it came: the turned copy's raw is in the layout frame.
         val event = screenEvent ?: turned
         var x = 0f
@@ -6513,7 +3893,7 @@ class InkCanvasView @JvmOverloads constructor(
         return rawFocus
     }
 
-    private fun focusOf(event: MotionEvent, skipPointerIndex: Int): FloatArray {
+    internal fun focusOf(event: MotionEvent, skipPointerIndex: Int): FloatArray {
         var x = 0f
         var y = 0f
         var n = 0
@@ -6559,7 +3939,15 @@ class InkCanvasView @JvmOverloads constructor(
     fun noteWidthOnScreen(): Float = document.fitWidth() * currentScale()
 
     /** Whether a pen down off the pages writes on the whiteboard: ink or the eraser, nothing else. */
-    private fun boardTakes(event: MotionEvent): Boolean {
+    /** Whether the pen coming down now starts a lasso: the lasso tool, or the barrel button set to it. */
+    internal fun lassoStartsHere(event: MotionEvent, contactErases: Boolean): Boolean {
+        if (lassoMode && !contactErases) return true
+        val buttonHeld = samsungSideButton || (event.getToolType(event.actionIndex) != MotionEvent.TOOL_TYPE_ERASER &&
+            event.isEraserGesture())
+        return buttonHeld && penButton == PEN_BUTTON_LASSO
+    }
+
+    internal fun boardTakes(event: MotionEvent): Boolean {
         // Off the pages takes what the pages take - ink, tape, the lasso, shapes, a capture, text
         // boxes - and a hand on a picture or text box already put there. A picture is still put
         // on a page: it comes in at a page's middle.
@@ -6573,9 +3961,9 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** The whiteboard's strokes whose box meets the given one, in document units. */
-    private var boardIndex = StrokeGrid(boundedPage = false)
+    internal var boardIndex = StrokeGrid(boundedPage = false)
 
-    private fun prebuildBoardIndex(expected: Document) {
+    internal fun prebuildBoardIndex(expected: Document) {
         val board = expected.board
         if (board.strokes.size < NativeBoundsTree.MIN_STROKES) return
         val revision = board.revision
@@ -6589,11 +3977,11 @@ class InkCanvasView @JvmOverloads constructor(
         } }
     }
 
-    private fun boardStrokesIn(left: Float, top: Float, right: Float, bottom: Float): List<Stroke> =
+    internal fun boardStrokesIn(left: Float, top: Float, right: Float, bottom: Float): List<Stroke> =
         boardIndex.visible(document.board, left, top, right, bottom)
 
     /** Index of the page under a pointer, or -1 in the gap between pages. */
-    private fun pageUnder(event: MotionEvent, pointerIndex: Int): Int {
+    internal fun pageUnder(event: MotionEvent, pointerIndex: Int): Int {
         scratch[0] = event.getX(pointerIndex)
         scratch[1] = event.getY(pointerIndex)
         screenToDocument.mapPoints(scratch)
@@ -6619,15 +4007,15 @@ class InkCanvasView @JvmOverloads constructor(
      * The page at [index], or the whiteboard for [BOARD_INDEX]: what the lasso,
      * shapes, tape and capture work on, so each works off the pages as on them.
      */
-    private fun pageOf(index: Int): Page? = if (index == BOARD_INDEX) document.board else document.pages.getOrNull(index)
+    internal fun pageOf(index: Int): Page? = if (index == BOARD_INDEX) document.board else document.pages.getOrNull(index)
 
-    private fun screenToPage(index: Int): Matrix {
+    internal fun screenToPage(index: Int): Matrix {
         strokeTransform.set(screenToDocument)
         strokeTransform.postTranslate(-document.leftOf(index), -document.topOf(index))
         return strokeTransform
     }
 
-    private fun currentBrush(): Brush {
+    internal fun currentBrush(): Brush {
         val brushTool = if (tool.isFreehandPen() && !tool.isDabbed()) {
             when (dottedPattern) {
                 1 -> Tool.DOTTED
@@ -6692,7 +4080,7 @@ class InkCanvasView @JvmOverloads constructor(
      * outline can be generated again at any fidelity. That is the whole reason a
      * zoomed-in stroke can be made crisp instead of magnified soft.
      */
-    private fun refineVisiblePages() {
+    internal fun refineVisiblePages() {
         // Never while a stroke is being drawn: the page list would be swapped
         // out from under the stroke that is about to land on it.
         if (activeStylusPointer != null) return
@@ -6945,9 +4333,9 @@ class InkCanvasView @JvmOverloads constructor(
      * and being named by the undo history - putting a stroke back onto a page
      * whose strokes were dropped would duplicate it when the page reloads.
      */
-    private var lastReleaseStamp = LongArray(0)
+    internal var lastReleaseStamp = LongArray(0)
 
-    private fun releaseDistantPages() {
+    internal fun releaseDistantPages() {
         if (document.liveCanvasCount > 1) return
         if (document.pages.size <= KEEP_PAGES * 2 + 1) return
         val visible = visiblePages()
@@ -6995,7 +4383,7 @@ class InkCanvasView @JvmOverloads constructor(
         // the UI thread precisely when a long note has just been scrolled.
     }
 
-    private fun remapHistory(replacements: IdentityHashMap<Stroke, Stroke>) {
+    internal fun remapHistory(replacements: IdentityHashMap<Stroke, Stroke>) {
         eraseTransaction.remap(replacements)
         for (edit in undoStack + redoStack) {
             when (edit) {
@@ -7016,13 +4404,13 @@ class InkCanvasView @JvmOverloads constructor(
         }
     }
 
-    private val visibleProbe = FloatArray(4)
+    internal val visibleProbe = FloatArray(4)
 
     /**
      * Whether a page on screen still has its ink to read in. Asked on every
      * moving frame, so it walks the pages in view without building a list.
      */
-    private fun anyVisibleUnloaded(): Boolean {
+    internal fun anyVisibleUnloaded(): Boolean {
         if (width == 0 || height == 0) return false
         val bounds = visibleProbe
         layoutViewport(bounds)
@@ -7042,7 +4430,7 @@ class InkCanvasView @JvmOverloads constructor(
         return false
     }
 
-    private fun visiblePages(): List<Page> {
+    internal fun visiblePages(): List<Page> {
         if (width == 0 || height == 0) return emptyList()
         val bounds = FloatArray(4)
         layoutViewport(bounds)
@@ -7068,12 +4456,12 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Current page first, then alternating in the travel direction and behind it. */
-    private fun nearbyPageIndices(span: PrefetchSpan): List<Int> =
+    internal fun nearbyPageIndices(span: PrefetchSpan): List<Int> =
         nearbyPages(currentPage, document.pages.size, span, lastPageDirection)
 
-    private fun prioritizePdf(radius: Int) = prioritizePdf(PrefetchSpan(radius, radius))
+    internal fun prioritizePdf(radius: Int) = prioritizePdf(PrefetchSpan(radius, radius))
 
-    private fun prioritizePdf(span: PrefetchSpan) {
+    internal fun prioritizePdf(span: PrefetchSpan) {
         val source = pdf ?: return
         val pages = nearbyPageIndices(span).mapNotNull { index ->
             document.pages[index].pdfPageIndex.takeIf { it >= 0 }
@@ -7090,7 +4478,7 @@ class InkCanvasView @JvmOverloads constructor(
      * The visible page remains the zero-delay path; this work only fills what
      * the next short scroll is likely to expose.
      */
-    private fun prefetchNearbyPages(span: PrefetchSpan) {
+    internal fun prefetchNearbyPages(span: PrefetchSpan) {
         if (disposed || thermalHot) return
         val visible = Collections.newSetFromMap(IdentityHashMap<Page, Boolean>())
         visible += visiblePages()
@@ -7148,7 +4536,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** A page read in by the prefetch, waiting for its turn on the UI thread. */
-    private class PrefetchedPage(
+    internal class PrefetchedPage(
         val page: Page,
         val strokes: List<Stroke>,
         val masks: List<PageMask>?,
@@ -7157,9 +4545,9 @@ class InkCanvasView @JvmOverloads constructor(
         val scale: Float,
     )
 
-    private val prefetchedPending = IdentityHashMap<Page, PrefetchedPage>()
+    internal val prefetchedPending = IdentityHashMap<Page, PrefetchedPage>()
 
-    private fun applyPrefetched(item: PrefetchedPage) {
+    internal fun applyPrefetched(item: PrefetchedPage) {
         val page = item.page
         if (page.loaded || document.pages.none { it === page }) return
         val started = System.nanoTime()
@@ -7177,12 +4565,12 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Puts in at once any prefetched page among [pages], which the screen now wants. */
-    private fun takePrefetched(pages: List<Page>) {
+    internal fun takePrefetched(pages: List<Page>) {
         if (prefetchedPending.isEmpty()) return
         for (page in pages) prefetchedPending.remove(page)?.let(::applyPrefetched)
     }
 
-    private fun scheduleStoppedPrefetch() {
+    internal fun scheduleStoppedPrefetch() {
         if (disposed) return
         removeCallbacks(prefetchRunnable)
         postDelayed(prefetchRunnable, PREFETCH_SETTLE_MS)
@@ -7194,7 +4582,7 @@ class InkCanvasView @JvmOverloads constructor(
      * hands it over (see refineVisiblePages), and a job rebuilding meshes
      * stops at its next stroke when it sees the serial has moved on.
      */
-    private fun cancelDetailWork() {
+    internal fun cancelDetailWork() {
         if (disposed) return
         removeCallbacks(refineRunnable)
         refineRunnablePosted = false
@@ -7207,7 +4595,7 @@ class InkCanvasView @JvmOverloads constructor(
         refiningPages = emptyList()
     }
 
-    private fun scheduleRefine(afterInk: Boolean = false) {
+    internal fun scheduleRefine(afterInk: Boolean = false) {
         if (disposed) return
         if (holdingDetail() && (refineRunnablePosted || refineFuture?.isDone == false)) return
         cancelDetailWork()
@@ -7234,13 +4622,13 @@ class InkCanvasView @JvmOverloads constructor(
 
     // ---- PDF text selection -------------------------------------------------
 
-    @Volatile private var selectionSerial = 0
+    @Volatile internal var selectionSerial = 0
 
     /** Results from requests at or below this were cancelled and are never shown. */
-    @Volatile private var selectionCancelledAt = 0
+    @Volatile internal var selectionCancelledAt = 0
 
     /** The newest request whose result is on screen. */
-    private var selectionShown = 0
+    internal var selectionShown = 0
 
     /**
      * Text selection's own worker. On the refiner it queued behind stroke
@@ -7250,11 +4638,11 @@ class InkCanvasView @JvmOverloads constructor(
      * waiting is the one worked out next, and each answer is shown as it
      * arrives unless something newer is already on screen.
      */
-    private val selectionWorker = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+    internal val selectionWorker = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "notesis-text-select").apply { isDaemon = true }
     }
 
-    private fun requestSelection(source: PdfSource, pdfPage: Int, start: RectF, end: RectF) {
+    internal fun requestSelection(source: PdfSource, pdfPage: Int, start: RectF, end: RectF) {
         val serial = ++selectionSerial
         if (selectionWorker.isShutdown) return
         selectionWorker.execute {
@@ -7264,7 +4652,7 @@ class InkCanvasView @JvmOverloads constructor(
             post {
                 if (serial <= selectionCancelledAt || serial < selectionShown) return@post
                 selectionShown = serial
-                setSelection(found)
+                applyPdfSelection(found)
             }
         }
     }
@@ -7273,7 +4661,7 @@ class InkCanvasView @JvmOverloads constructor(
      * The hold won: throw away the stroke it started and select the word under
      * the pen instead.
      */
-    private fun followLinkAt(index: Int, screenX: Float, screenY: Float) {
+    internal fun followLinkAt(index: Int, screenX: Float, screenY: Float) {
         val page = document.pages.getOrNull(index) ?: return
         val source = pdf ?: return
         if (page.background != PageBackground.PDF || page.pdfPageIndex < 0) return
@@ -7303,7 +4691,7 @@ class InkCanvasView @JvmOverloads constructor(
         }.start()
     }
 
-    private fun beginTextSelection() {
+    internal fun beginTextSelection() {
         val index = selectingPage
         val source = pdf ?: return
         if (index !in document.pages.indices) return
@@ -7319,7 +4707,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Dragging after the hold runs the selection from the anchor to the pen. */
-    private fun extendTextSelection(event: MotionEvent, pointerIndex: Int) {
+    internal fun extendTextSelection(event: MotionEvent, pointerIndex: Int) {
         val source = pdf ?: return
         val index = selectingPage
         val anchor = selectionAnchor ?: return
@@ -7328,7 +4716,7 @@ class InkCanvasView @JvmOverloads constructor(
         requestSelection(source, document.pages[index].pdfPageIndex, anchor, point)
     }
 
-    private fun setSelection(found: PdfSelection?) {
+    internal fun applyPdfSelection(found: PdfSelection?) {
         selection = found
         dry.invalidate()
         onSelectionChanged?.invoke(found)
@@ -7339,7 +4727,7 @@ class InkCanvasView @JvmOverloads constructor(
         readButtonGesture.reset()
         selectionAnchor = null
         if (selection == null) return
-        setSelection(null)
+        applyPdfSelection(null)
     }
 
     /**
@@ -7438,7 +4826,7 @@ class InkCanvasView @JvmOverloads constructor(
     fun selectedText(): String? = selection?.text
 
     /** Screen point -> page-local world units, as a degenerate rect. */
-    private fun pageLocal(x: Float, y: Float, index: Int): RectF {
+    internal fun pageLocal(x: Float, y: Float, index: Int): RectF {
         val point = floatArrayOf(x, y)
         screenToPage(index).mapPoints(point)
         return RectF(point[0], point[1], point[0], point[1])
@@ -7451,7 +4839,7 @@ class InkCanvasView @JvmOverloads constructor(
     // ---- shapes, pictures and capture ---------------------------------------
 
     /** A screen point in the coordinates of one page. */
-    private fun pageLocalInto(x: Float, y: Float, index: Int, out: FloatArray) {
+    internal fun pageLocalInto(x: Float, y: Float, index: Int, out: FloatArray) {
         out[0] = x
         out[1] = y
         screenToPage(index).mapPoints(out)
@@ -7462,7 +4850,7 @@ class InkCanvasView @JvmOverloads constructor(
      * a drawn rectangle is ink like any other and erases, saves and zooms the
      * same way. Nothing new has to know what a shape is.
      */
-    private fun finishShape() {
+    internal fun finishShape() {
         val kind = shapeKind
         val page = pageOf(shapePage)
         drawingShape = false
@@ -7502,7 +4890,7 @@ class InkCanvasView @JvmOverloads constructor(
      * tapped, centred on the tap, or the square the pen dragged out. In the
      * pen's colour, unticked.
      */
-    private fun placeCheckbox(page: Page, from: FloatArray, to: FloatArray) {
+    internal fun placeCheckbox(page: Page, from: FloatArray, to: FloatArray) {
         val dx = to[0] - from[0]
         val dy = to[1] - from[1]
         val dragged = max(abs(dx), abs(dy))
@@ -7540,7 +4928,7 @@ class InkCanvasView @JvmOverloads constructor(
      * the touch is then spent on it rather than on ink. Undoable, since a
      * ticked list is work too.
      */
-    private fun toggleCheckboxAt(screenX: Float, screenY: Float, index: Int): Boolean {
+    internal fun toggleCheckboxAt(screenX: Float, screenY: Float, index: Int): Boolean {
         val page = document.pages.getOrNull(index) ?: return false
         if (page.images.none { it.box == PageImage.BOX_CHECK }) return false
         pageLocalInto(screenX, screenY, index, scratch)
@@ -7563,7 +4951,7 @@ class InkCanvasView @JvmOverloads constructor(
         return true
     }
 
-    private fun shapeStrokes(kind: ShapeKind, from: FloatArray, to: FloatArray, brush: Brush): List<Stroke> =
+    internal fun shapeStrokes(kind: ShapeKind, from: FloatArray, to: FloatArray, brush: Brush): List<Stroke> =
         strokesThrough(shapePoints(kind, from, to), brush)
 
     /**
@@ -7571,7 +4959,7 @@ class InkCanvasView @JvmOverloads constructor(
      * corner and runs straight between them - see [shapeInputs]. [corners] are
      * indices that must stay sharp beyond those the outline's own turns show.
      */
-    private fun strokesThrough(points: List<FloatArray>, brush: Brush, corners: Collection<Int>? = null): List<Stroke> {
+    internal fun strokesThrough(points: List<FloatArray>, brush: Brush, corners: Collection<Int>? = null): List<Stroke> {
         if (points.size < 2) return emptyList()
         val inputs = MutableStrokeInputBatch()
         for (input in shapeInputs(points, corners, MAX_EDITABLE_INPUTS)) {
@@ -7585,14 +4973,14 @@ class InkCanvasView @JvmOverloads constructor(
      * corners rounded like any polygon shape's when that is set; rounding
      * replaces the corners, so the builder then finds the sharp points itself.
      */
-    private fun recognizedStrokes(shape: RecognizedShape, outline: List<FloatArray>, brush: Brush): List<Stroke> {
+    internal fun recognizedStrokes(shape: RecognizedShape, outline: List<FloatArray>, brush: Brush): List<Stroke> {
         val closed = outline.size > 3 && outline.first()[0] == outline.last()[0] && outline.first()[1] == outline.last()[1]
         return if (closed && shapeCornerRadius > 0f) strokesThrough(roundCorners(outline, shapeCornerRadius), brush)
             else strokesThrough(outline, brush, shape.corners)
     }
 
     /** The outline of [kind]; a nearly square box is made square. See [squaredEnd]. */
-    private fun shapePoints(
+    internal fun shapePoints(
         kind: ShapeKind,
         from: FloatArray,
         to: FloatArray,
@@ -7602,342 +4990,21 @@ class InkCanvasView @JvmOverloads constructor(
         return if (kind.cornered && shapeCornerRadius > 0f) roundCorners(outline, shapeCornerRadius) else outline
     }
 
-    private fun squaredShapeEnd(kind: ShapeKind, from: FloatArray, to: FloatArray): FloatArray? =
+    internal fun squaredShapeEnd(kind: ShapeKind, from: FloatArray, to: FloatArray): FloatArray? =
         if (kind.squarable) squaredEnd(from[0], from[1], to[0], to[1]) else null
 
-    // ---- lasso --------------------------------------------------------------
-
-    /** The one stroke selected, when it is a shape with few enough corners to drag. */
-    private fun editableShape(): Stroke? =
-        lassoStrokes.singleOrNull()?.takeIf { lassoImages.isEmpty() && it.inputs.size in 2..MAX_EDITABLE_INPUTS }
-
-    private fun beginLasso(event: MotionEvent, index: Int) {
-        pageLocalInto(event.x, event.y, index, shapeStart)
-        val shape = editableShape()
-        if (shape != null && index == lassoPage) {
-            val reach = VERTEX_HANDLE_PX * 1.6f / currentScale()
-            val sample = StrokeInput()
-            var hit = -1
-            for (i in 0 until shape.inputs.size) {
-                shape.inputs.populate(i, sample)
-                if (hypot(sample.x - shapeStart[0], sample.y - shapeStart[1]) <= reach) { hit = i; break }
-            }
-            if (hit >= 0) {
-                shape.inputs.populate(hit, sample)
-                val hx = sample.x
-                val hy = sample.y
-                // Every input sitting on this corner moves with it: a closed shape's
-                // first and last, an arrow's tip and its barbs' return.
-                vertexInputs = (0 until shape.inputs.size).filter { i ->
-                    shape.inputs.populate(i, sample)
-                    abs(sample.x - hx) < 0.01f && abs(sample.y - hy) < 0.01f
-                }.toIntArray()
-                vertexOriginal = shape
-                vertexCurrent = shape
-                return
-            }
-        }
-        // Inside an existing selection the gesture is a drag, not a new loop.
-        if (hasLassoSelection() && index == lassoPage &&
-            lassoBounds.contains(shapeStart[0], shapeStart[1])
-        ) {
-            movingLasso = true
-            liftedLassoStrokes = Collections.newSetFromMap(IdentityHashMap<Stroke, Boolean>()).apply {
-                addAll(lassoStrokes)
-            }
-            lassoGrab[0] = shapeStart[0]
-            lassoGrab[1] = shapeStart[1]
-            lassoDx = 0f
-            lassoDy = 0f
-            return
-        }
-        clearLassoSelection()
-        lassoPage = index
-        drawingLasso = true
-        lassoPath.clear()
-        clearLassoPreview()
-        lassoPath.add(shapeStart[0], shapeStart[1])
-        lassoCorner[0] = shapeStart[0]
-        lassoCorner[1] = shapeStart[1]
-        dry.invalidate()
-    }
-
-    /**
-     * AndroidX Ink consumes every historical sample from the original event.
-     * Lasso is app-owned, so retain its useful history here as primitive points
-     * while dropping samples closer than two screen pixels.
-     */
-    private fun appendLassoSamples(event: MotionEvent, pointerIndex: Int, invalidate: Boolean = true) {
-        if (lassoRect && drawingLasso) {
-            // Corner to corner: the loop is the rectangle's four sides.
-            pageLocalInto(event.getX(pointerIndex), event.getY(pointerIndex), lassoPage, shapeEnd)
-            val x0 = lassoCorner[0]
-            val y0 = lassoCorner[1]
-            val x1 = shapeEnd[0]
-            val y1 = shapeEnd[1]
-            lassoPath.clear()
-            lassoPath.add(x0, y0)
-            lassoPath.add(x1, y0)
-            lassoPath.add(x1, y1)
-            lassoPath.add(x0, y1)
-            lassoPath.add(x0, y0)
-            // A new rectangle, not the old one grown: nothing the preview kept applies.
-            lassoPreviewHits.reset()
-            if (invalidate) {
-                refreshLassoPreview(event.eventTime)
-                dry.postInvalidateOnAnimation()
-            }
-            return
-        }
-        val minimumDistance = LASSO_SAMPLE_DISTANCE_PX / currentScale().coerceAtLeast(0.01f)
-        var changed = false
-        for (historyIndex in 0 until event.historySize) {
-            pageLocalInto(
-                event.getHistoricalX(pointerIndex, historyIndex),
-                event.getHistoricalY(pointerIndex, historyIndex),
-                lassoPage,
-                shapeEnd,
-            )
-            changed = lassoPath.addIfFarEnough(
-                shapeEnd[0], shapeEnd[1], minimumDistance,
-            ) || changed
-        }
-        pageLocalInto(event.getX(pointerIndex), event.getY(pointerIndex), lassoPage, shapeEnd)
-        changed = lassoPath.addIfFarEnough(
-            shapeEnd[0], shapeEnd[1], minimumDistance,
-        ) || changed
-        if (changed && invalidate && drawingLasso) refreshLassoPreview(event.eventTime)
-        if (changed && invalidate) dry.postInvalidateOnAnimation()
-    }
-
-    /** Re-collects [lassoPreviewStrokes] at most every [LASSO_PREVIEW_MS], or at once when [force]. */
-    private fun refreshLassoPreview(time: Long, force: Boolean = false) {
-        if (!force && time - lassoPreviewAt < LASSO_PREVIEW_MS) return
-        lassoPreviewAt = time
-        val page = pageOf(lassoPage) ?: return
-        if (lassoPath.size < LASSO_MIN_POINTS) {
-            lassoPreviewStrokes.clear()
-            lassoPreviewImages.clear()
-            return
-        }
-        collectInsideLasso(page, lassoPreviewStrokes, lassoPreviewImages, lassoPreviewHits)
-    }
-
-    private fun clearLassoPreview() {
-        lassoPreviewStrokes.clear()
-        lassoPreviewImages.clear()
-        lassoPreviewAt = 0L
-        lassoPreviewHits.reset()
-        lassoGroupMembers = null
-    }
 
     /** What the preview already knows of the loop being drawn; see [LassoHitCache]. */
-    private val lassoPreviewHits = LassoHitCache()
+    internal val lassoPreviewHits = LassoHitCache()
 
     /**
      * The page's grouped strokes by group, for the preview to bring whole
      * groups in without going over the page each time; built once per loop.
      */
-    private var lassoGroupMembers: HashMap<Int, ArrayList<Stroke>>? = null
-    private var lassoGroupPage: Page? = null
-    private var lassoGroupRevision = Long.MIN_VALUE
-    private var lassoGroupCount = -1
-
-    private fun groupMembers(page: Page): HashMap<Int, ArrayList<Stroke>> {
-        lassoGroupMembers?.takeIf {
-            lassoGroupPage === page && lassoGroupRevision == page.revision && lassoGroupCount == page.strokes.size
-        }?.let { return it }
-        val members = HashMap<Int, ArrayList<Stroke>>()
-        for (stroke in page.strokes) {
-            val group = StrokeTags.group(stroke)
-            if (group != 0) members.getOrPut(group) { ArrayList() } += stroke
-        }
-        lassoGroupMembers = members
-        lassoGroupPage = page
-        lassoGroupRevision = page.revision
-        lassoGroupCount = page.strokes.size
-        return members
-    }
-
-    /** Keeps the pen's path for circle to lasso; never redraws, the wet ink is the picture. */
-    private fun trackCircle(event: MotionEvent, pointerIndex: Int) {
-        appendLassoSamples(event, pointerIndex, invalidate = false)
-        trackHold(event.getX(pointerIndex), event.getY(pointerIndex), event.eventTime)
-    }
-
-    /** Where the pen last came to rest, and since when. */
-    private fun trackHold(x: Float, y: Float, time: Long) {
-        if (hypot(x - holdX, y - holdY) > touchSlop * HOLD_SLOP_FRACTION) {
-            holdX = x
-            holdY = y
-            holdSince = time
-        }
-    }
-
-    /**
-     * The pen came to rest at the end of a loop: if the loop closes and has
-     * something in it, the ink being written is dropped and what it went round
-     * is selected, still under the pen, so carrying on moving drags it away.
-     * A loop round nothing stays ink.
-     */
-    private fun convertCircleToLasso() {
-        val strokeId = activeStrokeId ?: return
-        if (lassoPage !in document.pages.indices || lassoPath.size < LASSO_MIN_POINTS * 2) return
-        var left = lassoPath[0]
-        var right = left
-        var top = lassoPath[1]
-        var bottom = top
-        for (i in 2 until lassoPath.size step 2) {
-            left = min(left, lassoPath[i]); right = max(right, lassoPath[i])
-            top = min(top, lassoPath[i + 1]); bottom = max(bottom, lassoPath[i + 1])
-        }
-        val endX = lassoPath[lassoPath.size - 2]
-        val endY = lassoPath[lassoPath.size - 1]
-        val gap = hypot(endX - lassoPath[0], endY - lassoPath[1])
-        if (!isLassoLoop(gap, right - left, bottom - top, CIRCLE_MIN_EXTENT_PX / currentScale())) return
-        if (!selectInsideLasso()) return
-        circleTracking = false
-        lassoPath.clear()
-        wet.cancelStroke(strokeId)
-        cancelCompatWet(strokeId)
-        activeStrokeId = null
-        predictionHead.clear(); subframe.clear(); subframeTrack.reset()
-        movingLasso = true
-        liftedLassoStrokes = Collections.newSetFromMap(IdentityHashMap<Stroke, Boolean>()).apply {
-            addAll(lassoStrokes)
-        }
-        lassoGrab[0] = endX
-        lassoGrab[1] = endY
-        lassoDx = 0f
-        lassoDy = 0f
-        dry.invalidate()
-        onLassoSelected?.invoke(lassoSelectionSize())
-    }
-
-    private fun finishLasso() {
-        drawingLasso = false
-        clearLassoPreview()
-        val index = lassoPage
-        if (index < 0 || index >= document.pages.size || lassoPath.size < LASSO_MIN_POINTS) {
-            lassoPath.clear()
-            dry.invalidate()
-            return
-        }
-        selectInsideLasso()
-        lassoPath.clear()
-        dry.invalidate()
-        onLassoSelected?.invoke(lassoSelectionSize())
-    }
-
-    /** Selects what [lassoPath] goes round on [lassoPage], leaving the path. True when that is anything. */
-    private fun selectInsideLasso(): Boolean {
-        val page = pageOf(lassoPage)!!
-        lassoBounds.setEmpty()
-        collectInsideLasso(page, lassoStrokes, lassoImages)
-        for (container in lassoImages.filter { it.box != PageImage.BOX_NONE }) addContainedBy(page, container)
-        recomputeLassoBounds()
-        return hasLassoSelection()
-    }
-
-    /** Puts what [lassoPath] goes round on [page] into [strokes] and [images], whole groups included. */
-    private fun collectInsideLasso(
-        page: Page,
-        strokes: MutableSet<Stroke>,
-        images: MutableList<PageImage>,
-        /** For the live preview: answers kept from the last time round; see [LassoHitCache]. */
-        hits: LassoHitCache? = null,
-    ) {
-        strokes.clear()
-        images.clear()
-        var left = Float.POSITIVE_INFINITY
-        var top = Float.POSITIVE_INFINITY
-        var right = Float.NEGATIVE_INFINITY
-        var bottom = Float.NEGATIVE_INFINITY
-        for (point in 0 until lassoPath.size step 2) {
-            left = minOf(left, lassoPath[point])
-            right = maxOf(right, lassoPath[point])
-            top = minOf(top, lassoPath[point + 1])
-            bottom = maxOf(bottom, lassoPath[point + 1])
-        }
-        val sample = StrokeInput()
-        val groups = HashSet<Int>()
-        for (stroke in dry.strokesIn(page, left, top, right, bottom)) {
-            if (!selectable(stroke)) continue
-            // A stroke the preview has seen is asked again where it was asked
-            // before; its box is only worked out the first time.
-            var inside = hits?.containsAgain(stroke, lassoPath)
-            if (inside == null) {
-                val box = stroke.shape.computeBoundingBox() ?: continue
-                // The centre decides by default. Requiring every corner inside makes
-                // a lasso that is hard to satisfy; the centre is what people aim at.
-                val cx = (box.xMin + box.xMax) / 2f
-                val cy = (box.yMin + box.yMax) / 2f
-                inside = hits?.contains(stroke, cx, cy, lassoPath) ?: lassoPath.contains(cx, cy)
-            }
-            if (!inside) continue
-            if (lassoWholeOnly && !wholeInsideLasso(stroke, sample)) continue
-            strokes += stroke
-            StrokeTags.group(stroke).let { if (it != 0) groups += it }
-        }
-        for (image in page.images) {
-            if (!selectable(image)) continue
-            val inside = if (lassoWholeOnly) {
-                lassoPath.contains(image.x, image.y) && lassoPath.contains(image.x + image.width, image.y) &&
-                    lassoPath.contains(image.x, image.y + image.height) &&
-                    lassoPath.contains(image.x + image.width, image.y + image.height)
-            } else lassoPath.contains(image.x + image.width / 2f, image.y + image.height / 2f)
-            if (!inside) continue
-            images += image
-            if (image.group != 0) groups += image.group
-        }
-        // A group comes whole, wherever the loop happened to cut it.
-        if (groups.isNotEmpty()) {
-            if (hits != null) {
-                // The same strokes as the scan below, found by group rather than by page.
-                val members = groupMembers(page)
-                for (group in groups) {
-                    val grouped = members[group] ?: continue
-                    for (stroke in grouped) {
-                        if (onActiveLayer(stroke) && stroke !in strokes) strokes += stroke
-                    }
-                }
-            } else for (stroke in page.strokes) {
-                if (StrokeTags.group(stroke) in groups && onActiveLayer(stroke) && stroke !in strokes) strokes += stroke
-            }
-            for (image in page.images) {
-                if (image.group in groups && images.none { it === image }) images += image
-            }
-        }
-    }
-
-    private fun selectable(stroke: Stroke): Boolean {
-        if (!selectLocked && StrokeTags.locked(stroke)) return false
-        if (!onActiveLayer(stroke)) return false
-        return if (isHighlighter(stroke)) lassoHighlighter else lassoInk
-    }
-
-    private fun selectable(image: PageImage): Boolean {
-        if (!selectLocked && image.locked) return false
-        return if (image.textContent != null) lassoText else lassoPictures
-    }
-
-    private fun hasLassoSelection(): Boolean = lassoStrokes.isNotEmpty() || lassoImages.isNotEmpty()
-
-    private fun lassoSelectionSize(): Int = lassoStrokes.size + lassoImages.size
-
-    private fun recomputeLassoBounds() {
-        lassoBounds.setEmpty()
-        for (stroke in lassoStrokes) {
-            val box = stroke.shape.computeBoundingBox() ?: continue
-            if (lassoBounds.isEmpty) lassoBounds.set(box.xMin, box.yMin, box.xMax, box.yMax)
-            else lassoBounds.union(box.xMin, box.yMin, box.xMax, box.yMax)
-        }
-        for (image in lassoImages) {
-            if (lassoBounds.isEmpty) lassoBounds.set(image.x, image.y, image.x + image.width, image.y + image.height)
-            else lassoBounds.union(image.x, image.y, image.x + image.width, image.y + image.height)
-        }
-        onLassoScreenMoved?.invoke()
-    }
+    internal var lassoGroupMembers: HashMap<Int, ArrayList<Stroke>>? = null
+    internal var lassoGroupPage: Page? = null
+    internal var lassoGroupRevision = Long.MIN_VALUE
+    internal var lassoGroupCount = -1
 
     /**
      * Called when the selection's box moves on screen - the page moved under
@@ -7945,152 +5012,7 @@ class InkCanvasView @JvmOverloads constructor(
      */
     var onLassoScreenMoved: (() -> Unit)? = null
 
-    /** The selection's box in this view's pixels, rotation included as its bounding box; null with nothing selected. */
-    fun lassoScreenBounds(): RectF? {
-        if (!hasLassoSelection() || lassoBounds.isEmpty || lassoPage !in document.pages.indices) return null
-        val left = document.leftOf(lassoPage)
-        val top = document.topOf(lassoPage)
-        val box = RectF(lassoBounds.left + left, lassoBounds.top + top, lassoBounds.right + left, lassoBounds.bottom + top)
-        documentToScreen.mapRect(box)
-        return box
-    }
-
-    /**
-     * Swaps each selected picture for [change]'s copy of it, as part of edit
-     * [group], and keeps the selection pointing at the copies.
-     */
-    private fun replaceLassoImages(page: Page, group: Long, change: (PageImage) -> PageImage) {
-        for (i in lassoImages.indices) {
-            val before = lassoImages[i]
-            val at = page.images.indexOfFirst { it === before }
-            if (at < 0) continue
-            val after = change(before)
-            page.images[at] = after
-            undoStack += Edit.ImageReplaced(page, before, after, at, group)
-            lassoImages[i] = after
-        }
-    }
-
-    /** Locks or unlocks everything selected, then lets go of it: locked objects are not selectable. */
-    fun lockLassoSelection(locked: Boolean) {
-        val page = pageOf(lassoPage) ?: return
-        if (!hasLassoSelection()) return
-        for (stroke in lassoStrokes) StrokeTags.set(stroke, StrokeTags.tag(locked, StrokeTags.group(stroke)))
-        for (image in lassoImages) image.locked = locked
-        // Same strokes, new tags: the file has to be rewritten, not appended to.
-        page.savedOnDisk = 0
-        clearLassoSelection()
-        afterEdit(page)
-    }
-
-    fun lassoSelectionLocked(): Boolean =
-        lassoStrokes.any { StrokeTags.locked(it) } || lassoImages.any { it.locked }
-
-    /** Puts everything selected in one group, or takes the selection's groups apart. */
-    fun groupLassoSelection(grouped: Boolean) {
-        val page = pageOf(lassoPage) ?: return
-        if (!hasLassoSelection()) return
-        val group = if (grouped) StrokeTags.newGroup() else 0
-        for (stroke in lassoStrokes) StrokeTags.set(stroke, StrokeTags.tag(StrokeTags.locked(stroke), group))
-        for (image in lassoImages) image.group = group
-        page.savedOnDisk = 0
-        afterEdit(page)
-        onLassoSelected?.invoke(lassoSelectionSize())
-    }
-
-    /** The link on the selection's group, if it has one. */
-    fun lassoLink(): String? {
-        val page = pageOf(lassoPage) ?: return null
-        return sharedLassoGroup()?.let { page.links[it] }
-    }
-
-    private fun sharedLassoGroup(): Int? {
-        val groups = lassoStrokes.map { StrokeTags.group(it) } + lassoImages.map { it.group }
-        val first = groups.firstOrNull() ?: return null
-        return first.takeIf { it != 0 && groups.all { g -> g == it } }
-    }
-
-    /**
-     * Links the selection to [target], or removes its link when null. The
-     * selection is grouped first, so the link stays with the objects wherever
-     * they are moved.
-     */
-    fun setLassoLink(target: String?) {
-        val page = pageOf(lassoPage) ?: return
-        if (!hasLassoSelection()) return
-        val group = sharedLassoGroup() ?: run {
-            groupLassoSelection(true)
-            sharedLassoGroup()
-        } ?: return
-        if (target.isNullOrBlank()) page.links.remove(group) else page.links[group] = target.trim()
-        afterEdit(page)
-    }
-
-    /** Pages are found by id, so a link still finds its page after reordering. */
-    fun pageIdAt(index: Int): String? = document.pages.getOrNull(index)?.id
-
-    /** Goes to page [index], remembering where from so [goBack] can return. */
-    fun jumpToPage(index: Int) {
-        if (index !in document.pages.indices || index == currentPage) return
-        // The same place twice in a row is one way back, and only the last few are kept:
-        // every jump used to add one, and each had to be gone back through.
-        if (linkBackStack.lastOrNull() != currentPage) linkBackStack += currentPage
-        while (linkBackStack.size > MAX_BACK_STEPS) linkBackStack.removeAt(0)
-        scrollToPage(index)
-        onLinkBackChanged?.invoke(true)
-    }
-
-    /** Lets go of the way back: the button's own close, or the time it was offered running out. */
-    fun dismissBack() {
-        if (linkBackStack.isEmpty()) return
-        linkBackStack.clear()
-        onLinkBackChanged?.invoke(false)
-    }
-
-    /** The page [goBack] would return to, or null with nowhere to go back to. */
-    fun backTarget(): Int? = linkBackStack.lastOrNull()
-
-    fun goBack(): Boolean {
-        val back = linkBackStack.removeLastOrNull() ?: return false
-        scrollToPage(back.coerceIn(document.pages.indices))
-        onLinkBackChanged?.invoke(linkBackStack.isNotEmpty())
-        return true
-    }
-
-    /** Box round every object in [group] on [page], or empty. */
-    private fun groupBounds(page: Page, group: Int, out: RectF) {
-        out.setEmpty()
-        for (stroke in page.strokes) {
-            if (StrokeTags.group(stroke) != group) continue
-            val b = stroke.shape.computeBoundingBox() ?: continue
-            if (out.isEmpty) out.set(b.xMin, b.yMin, b.xMax, b.yMax) else out.union(b.xMin, b.yMin, b.xMax, b.yMax)
-        }
-        for (image in page.images) {
-            if (image.group != group) continue
-            if (out.isEmpty) out.set(image.x, image.y, image.x + image.width, image.y + image.height)
-            else out.union(image.x, image.y, image.x + image.width, image.y + image.height)
-        }
-    }
-
-    private val linkBox = RectF()
-
-    /** The link of the linked object under a screen point, if there is one. */
-    private fun objectLinkAt(screenX: Float, screenY: Float): String? {
-        scratch[0] = screenX
-        scratch[1] = screenY
-        screenToDocument.mapPoints(scratch)
-        val index = document.pageAt(scratch[0], scratch[1])
-        val page = document.pages.getOrNull(index) ?: return null
-        if (page.links.isEmpty() || !page.loaded) return null
-        pageLocalInto(screenX, screenY, index, pageProbe)
-        val reach = touchSlop / currentScale().coerceAtLeast(0.001f)
-        for ((group, target) in page.links) {
-            groupBounds(page, group, linkBox)
-            linkBox.inset(-reach, -reach)
-            if (linkBox.contains(pageProbe[0], pageProbe[1])) return target
-        }
-        return null
-    }
+    internal val linkBox = RectF()
 
     /**
      * Called with a link when the pen has rested over a linked object for a
@@ -8098,55 +5020,16 @@ class InkCanvasView @JvmOverloads constructor(
      * the link can be shown beside the pen. [x], [y] are window pixels.
      */
     var onLinkHover: ((target: String?, x: Float, y: Float) -> Unit)? = null
-    private var hoverLink: String? = null
-    private var hoverLinkX = 0f
-    private var hoverLinkY = 0f
-    private val hoverLinkShow = Runnable {
+    internal var hoverLink: String? = null
+    internal var hoverLinkX = 0f
+    internal var hoverLinkY = 0f
+    internal val hoverLinkShow = Runnable {
         val target = hoverLink ?: return@Runnable
         val at = IntArray(2)
         getLocationInWindow(at)
         onLinkHover?.invoke(target, hoverLinkX + at[0], hoverLinkY + at[1])
     }
-
-    /** Follows the pen hovering over linked objects; see [onLinkHover]. */
-    private fun trackLinkHover(x: Float, y: Float, leaving: Boolean) {
-        if (onLinkHover == null) return
-        val target = if (leaving || !document.pages.any { it.links.isNotEmpty() }) null else objectLinkAt(x, y)
-        hoverLinkX = x
-        hoverLinkY = y
-        if (target == hoverLink) return
-        removeCallbacks(hoverLinkShow)
-        val had = hoverLink != null
-        hoverLink = target
-        if (target != null) postDelayed(hoverLinkShow, LINK_PREVIEW_HOLD_MS)
-        else if (had) onLinkHover?.invoke(null, 0f, 0f)
-    }
-
-    /** A tap on a linked object follows it. True when there was one under the tap. */
-    private fun followObjectLink(screenX: Float, screenY: Float): Boolean {
-        val target = objectLinkAt(screenX, screenY) ?: return false
-        run {
-            when {
-                target.startsWith("page:") -> {
-                    val at = document.pages.indexOfFirst { it.id == target.removePrefix("page:") }
-                    if (at >= 0) jumpToPage(at)
-                }
-                target.startsWith("note:") -> {
-                    val rest = target.removePrefix("note:")
-                    onOpenNoteLink?.invoke(rest.substringBefore('#'), rest.substringAfter('#', "0").toIntOrNull() ?: 0)
-                }
-                else -> onLinkUrl?.invoke(target)
-            }
-            performClick()
-            return true
-        }
-    }
-
-    fun lassoSelectionGrouped(): Boolean =
-        lassoStrokes.any { StrokeTags.group(it) != 0 } || lassoImages.any { it.group != 0 }
-
-    /** Whether the pen's layer allows editing [stroke]: always, on every layer at once. */
-    private fun onActiveLayer(stroke: Stroke): Boolean = document.layers.editable(StrokeLayers.of(stroke))
+    internal fun onActiveLayer(stroke: Stroke): Boolean = document.layers.editable(StrokeLayers.of(stroke))
 
     /** The note's layers, for the layer panel. Change them through the functions below, which save. */
     val layers: NoteLayers get() = document.layers
@@ -8162,10 +5045,10 @@ class InkCanvasView @JvmOverloads constructor(
      * The lock and opacity tables the dry ink was last drawn with, when some
      * layer is translucent. Volatile: [renderRegion] reads it on a worker.
      */
-    @Volatile private var drawnLook: LayerLook? = null
+    @Volatile internal var drawnLook: LayerLook? = null
 
     /** Saved, shared, announced: the end of every layer change. */
-    private fun layersSaved() {
+    internal fun layersSaved() {
         document.markEdited()
         document.notifyOtherCanvases(sharedInkChanged)
         onStrokesChanged?.invoke()
@@ -8365,10 +5248,10 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** The page a note-wide history step is filed under; any page will do, the one in view reads best. */
-    private fun historyPage(): Page = document.pages[currentPage.coerceIn(document.pages.indices)]
+    internal fun historyPage(): Page = document.pages[currentPage.coerceIn(document.pages.indices)]
 
     /** Takes [strokes] off [page], shown or hidden, in one pass over each list. */
-    private fun takeOut(page: Page, strokes: List<Stroke>) {
+    internal fun takeOut(page: Page, strokes: List<Stroke>) {
         val gone: MutableSet<Stroke> = Collections.newSetFromMap(IdentityHashMap())
         gone.addAll(strokes)
         page.strokes.removeAll(gone::contains)
@@ -8378,7 +5261,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Applies a layer step of history forward ([forward]) or back. */
-    private fun applyLayerEntry(edit: Edit.LayerEntry, forward: Boolean) {
+    internal fun applyLayerEntry(edit: Edit.LayerEntry, forward: Boolean) {
         val layers = document.layers
         val step = edit.removed
         if (forward == edit.gone) {
@@ -8398,7 +5281,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Applies a layer's ink step forward ([forward]) or back. */
-    private fun applyLayerInk(edit: Edit.LayerInk, forward: Boolean) {
+    internal fun applyLayerInk(edit: Edit.LayerInk, forward: Boolean) {
         if (forward == edit.gone) takeOut(edit.page, edit.strokes)
         else {
             // Back at the end; settling puts them in layer order, or with the hidden ones.
@@ -8409,8 +5292,8 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Layer [lockedNoticeLayer] was last said to be unwritable at [lockedNoticeAt]; see [refuseLockedTarget]. */
-    private var lockedNoticeLayer = -1
-    private var lockedNoticeAt = 0L
+    internal var lockedNoticeLayer = -1
+    internal var lockedNoticeAt = 0L
 
     /**
      * True when new ink would land on a layer that cannot take it - locked, or
@@ -8418,7 +5301,7 @@ class InkCanvasView @JvmOverloads constructor(
      * another layer, after the lock is touched, or after a while, so a pen
      * tapping away at a locked layer does not stack up a message per stroke.
      */
-    private fun refuseLockedTarget(): Boolean {
+    internal fun refuseLockedTarget(): Boolean {
         val layers = document.layers
         val target = layers.target
         val locked = layers.isLocked(target)
@@ -8441,7 +5324,7 @@ class InkCanvasView @JvmOverloads constructor(
      * Tape is not on a layer and takes the tone alone. The same brush object
      * when neither applies, so the default path allocates nothing.
      */
-    private fun wetBrushFor(brush: Brush): Brush {
+    internal fun wetBrushFor(brush: Brush): Brush {
         val opacity = if (strokeIsMask) 1f else document.layers.opacityOf(document.layers.target)
         val shown = wetInkArgb(brush.colorIntArgb, opacity, wetToneMatrix)
         if (shown == brush.colorIntArgb) return brush
@@ -8450,20 +5333,20 @@ class InkCanvasView @JvmOverloads constructor(
         wetBrushes[brush]?.takeIf { it.colorIntArgb == shown }?.let { return it }
         return brush.copyWithColorIntArgb(colorIntArgb = shown).also { wetBrushes.put(brush, it) }
     }
-    private val wetBrushes = RecentCache<Brush, Brush>(RECENT_BRUSHES)
+    internal val wetBrushes = RecentCache<Brush, Brush>(RECENT_BRUSHES)
 
     /**
      * Wet strokes started in a display colour, and the colour each really is.
      * The finished stroke gets its own colour back before it is kept, so the
      * note and its exports never see the display one.
      */
-    private val wetTrueColors = HashMap<InProgressStrokeId, Int>()
+    internal val wetTrueColors = HashMap<InProgressStrokeId, Int>()
 
     /** The display colour of the stroke being written, for the prediction head and the afterimage. */
-    private var wetColorArgb = 0
+    internal var wetColorArgb = 0
 
     /** [colorArgb] at the target layer's opacity, for previews drawn inside the page (shapes, polygons). */
-    private fun previewArgb(colorArgb: Int): Int {
+    internal fun previewArgb(colorArgb: Int): Int {
         val opacity = document.layers.opacityOf(document.layers.target)
         return if (opacity >= 1f) colorArgb else wetInkArgb(colorArgb, opacity, null)
     }
@@ -8526,432 +5409,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Every input of [stroke] inside the loop, judged on at most [WHOLE_CHECK_SAMPLES] of them. */
-    private fun wholeInsideLasso(stroke: Stroke, sample: StrokeInput): Boolean {
-        val count = stroke.inputs.size
-        val step = (count / WHOLE_CHECK_SAMPLES).coerceAtLeast(1)
-        var i = 0
-        while (i < count) {
-            stroke.inputs.populate(i, sample)
-            if (!lassoPath.contains(sample.x, sample.y)) return false
-            i = if (i + step >= count && i != count - 1) count - 1 else i + step
-        }
-        return true
-    }
-
-    /**
-     * Nudges the drag so the selection's left, middle or right lands exactly on
-     * a page edge, the page's middle, or a picture's edge when within reach.
-     */
-    private fun snapLassoMove() {
-        val page = pageOf(lassoPage) ?: return
-        val reach = SNAP_ALIGN_PX / currentScale()
-        val guides = snapCache ?: snapGuidesFor(page).also { snapCache = it }
-        val b = lassoBounds
-        var snapX = alignOffset(floatArrayOf(b.left + lassoDx, b.centerX() + lassoDx, b.right + lassoDx), guides.xs, reach)
-        var snapY = alignOffset(floatArrayOf(b.top + lassoDy, b.centerY() + lassoDy, b.bottom + lassoDy), guides.ys, reach)
-        spacingX.fill(Float.NaN)
-        spacingY.fill(Float.NaN)
-        if (guides.boxes.isNotEmpty()) {
-            val even = evenSpacing(guides.boxes, b.left + lassoDx, b.right + lassoDx, b.top + lassoDy, b.bottom + lassoDy, reach, 0)
-            // An even gap wins over a line only when it is the nearer catch.
-            if (even != null && (snapX == null || kotlin.math.abs(even[0]) < kotlin.math.abs(snapX.first))) {
-                snapX = null; lassoDx += even[0]; spacingX[0] = even[1]; spacingX[1] = even[2]
-            }
-            val evenY = evenSpacing(guides.boxes, b.top + lassoDy, b.bottom + lassoDy, b.left + lassoDx, b.right + lassoDx, reach, 1)
-            if (evenY != null && (snapY == null || kotlin.math.abs(evenY[0]) < kotlin.math.abs(snapY.first))) {
-                snapY = null; lassoDy += evenY[0]; spacingY[0] = evenY[1]; spacingY[1] = evenY[2]
-            }
-        }
-        guideX = snapX?.second ?: Float.NaN
-        guideY = snapY?.second ?: Float.NaN
-        snapX?.let { lassoDx += it.first }
-        snapY?.let { lassoDy += it.first }
-    }
-
-    /** [evenGapShift] along x ([axis] 0) or y (1), among the boxes level with [across0]..[across1] on the other axis. */
-    private fun evenSpacing(boxes: FloatArray, lo: Float, hi: Float, across0: Float, across1: Float, reach: Float, axis: Int): FloatArray? {
-        val starts = ArrayList<Float>()
-        val ends = ArrayList<Float>()
-        for (i in boxes.indices step 4) {
-            val a0 = boxes[i + 1 - axis]; val a1 = boxes[i + 3 - axis]
-            if (a0 < across1 && a1 > across0) { starts += boxes[i + axis]; ends += boxes[i + 2 + axis] }
-        }
-        return evenGapShift(lo, hi, starts.toFloatArray(), ends.toFloatArray(), reach)
-    }
-
-    private fun snapGuidesFor(page: Page): SnapGuides {
-        val objects = ArrayList<Float>()
-        for (image in page.images) {
-            if (lassoImages.any { it === image }) continue
-            objects += listOf(image.x, image.y, image.x + image.width, image.y + image.height)
-        }
-        val ink = if (snapTargets and SnapTo.INK == 0) FloatArray(0) else {
-            val boxes = ArrayList<Float>()
-            for (stroke in page.strokes) {
-                if (stroke in lassoStrokes) continue
-                val box = stroke.shape.computeBoundingBox() ?: continue
-                boxes += listOf(box.xMin, box.yMin, box.xMax, box.yMax)
-            }
-            inkBlocks(boxes.toFloatArray(), INK_BLOCK_GAP)
-        }
-        return snapGuides(page.width, page.height, objects.toFloatArray(), ink, snapTargets)
-    }
-
-    private fun dragVertex(event: MotionEvent, pointerIndex: Int) {
-        val page = pageOf(lassoPage) ?: return
-        val inputs = vertexInputs ?: return
-        val current = vertexCurrent ?: return
-        pageLocalInto(event.getX(pointerIndex), event.getY(pointerIndex), lassoPage, shapeEnd)
-        val tx = shapeEnd[0]
-        val ty = shapeEnd[1]
-        var i = 0
-        val moved = mapInputs(current) { x, y, out ->
-            if (i in inputs) { out[0] = tx; out[1] = ty } else { out[0] = x; out[1] = y }
-            i++
-        }
-        swapStrokes(page, listOf(current), listOf(moved))
-        lassoStrokes.clear()
-        lassoStrokes += moved
-        vertexCurrent = moved
-        recomputeLassoBounds()
-        page.revision++
-        page.renderState = RenderState.Dirty
-        dry.postInvalidateOnAnimation()
-    }
-
-    private fun finishVertexDrag() {
-        val page = pageOf(lassoPage)
-        val before = vertexOriginal
-        val after = vertexCurrent
-        vertexInputs = null
-        vertexOriginal = null
-        vertexCurrent = null
-        if (page == null || before == null || after == null || before === after) return
-        undoStack += Edit.Moved(page, listOf(before), listOf(after))
-        redoStack.clear()
-        afterEdit(page)
-    }
-
-    /** A pen tap with the polygon tool: a new corner, or the end of the shape. */
-    private fun tapPolygon(event: MotionEvent, index: Int) {
-        val point = FloatArray(2)
-        pageLocalInto(event.x, event.y, index, point)
-        if (polyPoints.isNotEmpty() && index != polyPage) finishPolygon(close = false)
-        if (polyPoints.isEmpty()) polyPage = index
-        val reach = VERTEX_HANDLE_PX * 2f / currentScale()
-        val first = polyPoints.firstOrNull()
-        val last = polyPoints.lastOrNull()
-        when {
-            first != null && polyPoints.size >= 3 && hypot(point[0] - first[0], point[1] - first[1]) <= reach ->
-                finishPolygon(close = true)
-            last != null && polyPoints.size >= 2 && hypot(point[0] - last[0], point[1] - last[1]) <= reach ->
-                finishPolygon(close = false)
-            else -> polyPoints += point
-        }
-        dry.invalidate()
-    }
-
-    /** Commits the polygon tapped out so far, closed back to its first corner or left open. */
-    fun finishPolygon(close: Boolean) {
-        val page = pageOf(polyPage)
-        val points = ArrayList(polyPoints)
-        polyPoints.clear()
-        polyPage = -1
-        if (page == null || points.size < 2) { dry.invalidate(); return }
-        if (close) points += points.first()
-        val group = nextEditGroup++
-        for (stroke in strokesThrough(points, currentBrush())) {
-            page.strokes += stroke
-            undoStack += Edit.Drawn(page, stroke, group)
-        }
-        redoStack.clear()
-        afterEdit(page)
-    }
-
-    private fun finishLassoMove() {
-        guideX = Float.NaN
-        guideY = Float.NaN
-        spacingX.fill(Float.NaN)
-        spacingY.fill(Float.NaN)
-        snapCache = null
-        movingLasso = false
-        liftedLassoStrokes = null
-        val page = pageOf(lassoPage) ?: return
-        val dx = lassoDx
-        val dy = lassoDy
-        lassoDx = 0f
-        lassoDy = 0f
-        if (dx == 0f && dy == 0f) {
-            dry.invalidate()
-            return
-        }
-        val group = nextEditGroup++
-        val before = lassoStrokes.toList()
-        val after = before.map { translate(it, dx, dy) }
-        swapStrokes(page, before, after)
-        undoStack += Edit.Moved(page, before, after, group)
-        replaceLassoImages(page, group) { it.copy(x = it.x + dx, y = it.y + dy) }
-        redoStack.clear()
-        lassoStrokes.clear()
-        lassoStrokes += after
-        lassoBounds.offset(dx, dy)
-        onLassoScreenMoved?.invoke()
-        afterEdit(page)
-    }
-
-    /**
-     * A stroke is its inputs, so moving one means saying them again somewhere
-     * else. Everything else about each sample is carried across untouched.
-     */
-    private fun translate(stroke: Stroke, dx: Float, dy: Float): Stroke {
-        val inputs = MutableStrokeInputBatch()
-        val scratch = StrokeInput()
-        for (i in 0 until stroke.inputs.size) {
-            val input = stroke.inputs.populate(i, scratch)
-            inputs.add(
-                type = input.toolType,
-                x = input.x + dx,
-                y = input.y + dy,
-                elapsedTimeMillis = input.elapsedTimeMillis,
-                pressure = input.pressure,
-                tiltRadians = input.tiltRadians,
-                orientationRadians = input.orientationRadians,
-            )
-        }
-        return Stroke(stroke.brush, inputs.toImmutable())
-    }
-
-    private fun swapStrokes(page: Page, from: List<Stroke>, to: List<Stroke>) {
-        // Replaced in place, so the file's prefix no longer matches: appending
-        // the next new stroke would leave these where they were on disk.
-        page.savedOnDisk = 0
-        for (i in from.indices) {
-            StrokeTags.carry(from[i], to[i])
-            val at = page.strokes.indexOfFirst { it === from[i] }
-            if (at >= 0) page.strokes[at] = to[i] else page.strokes += to[i]
-        }
-    }
-
-    /**
-     * Scales the selection by [factor] and turns it by [degrees] about the
-     * middle of its box. Pen widths scale with it, so a shrunk word still looks
-     * like the same hand wrote it smaller.
-     */
-    fun transformLassoSelection(factor: Float, degrees: Float) {
-        val page = pageOf(lassoPage) ?: return
-        if (!hasLassoSelection() || lassoBounds.isEmpty || factor <= 0f || !factor.isFinite() || !degrees.isFinite()) return
-        if (factor == 1f && degrees == 0f) return
-        val cx = lassoBounds.centerX()
-        val cy = lassoBounds.centerY()
-        val radians = Math.toRadians(degrees.toDouble())
-        val cosine = (cos(radians) * factor).toFloat()
-        val sine = (sin(radians) * factor).toFloat()
-        val before = lassoStrokes.toList()
-        val after = before.map { stroke ->
-            val brush = if (factor == 1f) stroke.brush else stroke.brush.copy(size = (stroke.brush.size * factor).coerceAtLeast(0.1f))
-            mapInputs(stroke, brush) { x, y, out ->
-                val dx = x - cx
-                val dy = y - cy
-                out[0] = cx + dx * cosine - dy * sine
-                out[1] = cy + dx * sine + dy * cosine
-            }
-        }
-        val group = nextEditGroup++
-        // Pictures turn about their own middles, which go round with the rest.
-        replaceLassoImages(page, group) { image ->
-            val dx = image.x + image.width / 2f - cx
-            val dy = image.y + image.height / 2f - cy
-            val mx = cx + dx * cosine - dy * sine
-            val my = cy + dx * sine + dy * cosine
-            val w = image.width * factor
-            val h = image.height * factor
-            image.copy(x = mx - w / 2f, y = my - h / 2f, width = w, height = h)
-                .also { it.rotation = (image.rotation + degrees) % 360f }
-        }
-        replaceLassoStrokes(page, before, after, group)
-    }
-
-    /** Gives the selection [colorArgb], keeping each stroke's own transparency. */
-    fun recolorLassoSelection(colorArgb: Int) {
-        val page = pageOf(lassoPage) ?: return
-        if (lassoStrokes.isEmpty()) return
-        val before = lassoStrokes.toList()
-        val after = before.map { stroke ->
-            val alpha = Color.alpha(stroke.brush.colorIntArgb)
-            val color = (colorArgb and 0x00FFFFFF) or (alpha shl 24)
-            // Only the colour changes, so Stroke.copy keeps the mesh.
-            stroke.copy(stroke.brush.copyWithColorIntArgb(colorIntArgb = color))
-        }
-        replaceLassoStrokes(page, before, after)
-    }
-
-    /** Copies the selection a little down and right, and selects the copy. */
-    fun duplicateLassoSelection() {
-        val page = pageOf(lassoPage) ?: return
-        if (!hasLassoSelection()) return
-        val offset = LASSO_DUPLICATE_OFFSET
-        // Copies stay on their originals' layers, which the selection says are editable.
-        val copies = lassoStrokes.map { stroke -> translate(stroke, offset, offset).also { StrokeLayers.carry(stroke, it) } }
-        val group = nextEditGroup++
-        for (copy in copies) {
-            page.strokes += copy
-            undoStack += Edit.Drawn(page, copy, group)
-        }
-        val imageCopies = lassoImages.map { it.copy(x = it.x + offset, y = it.y + offset).also { copy -> copy.locked = false } }
-        for (copy in imageCopies) {
-            page.images += copy
-            undoStack += Edit.ImageAddedInGroup(page, copy, group)
-        }
-        redoStack.clear()
-        lassoStrokes.clear()
-        lassoStrokes += copies
-        lassoImages.clear()
-        lassoImages += imageCopies
-        lassoBounds.offset(offset, offset)
-        afterEdit(page)
-        onLassoSelected?.invoke(lassoSelectionSize())
-    }
-
-    /** Puts the selection on [InkClipboard]. */
-    fun copyLassoSelection() {
-        if (!hasLassoSelection()) return
-        // Pictures go with their pixels: the file they point at belongs to this
-        // note, and the paste may land in another one.
-        val pictures = lassoImages.map { it.copy() to imageLoader?.invoke(it.id) }
-        InkClipboard.push(lassoStrokes.toList(), lassoBounds, pictures)
-    }
-
-    /** The selection as a clip and a small picture of it, for keeping in the library. */
-    internal fun lassoClipWithPreview(): Pair<InkClipboard.Clip, Bitmap?>? {
-        val page = pageOf(lassoPage) ?: return null
-        if (!hasLassoSelection()) return null
-        val pictures = lassoImages.map { it.copy() to imageLoader?.invoke(it.id) }
-        val clip = InkClipboard.Clip(lassoStrokes.toList(), RectF(lassoBounds), pictures)
-        val preview = renderRegion(RectF(lassoBounds).apply { inset(-8f, -8f) }, page.width, page.height, -1,
-            lassoStrokes.toList(), pictures,
-            // A library thumbnail, not a capture: about 512 px on its long edge.
-            minOf(1f, LIBRARY_PREVIEW_PX / maxOf(lassoBounds.width(), lassoBounds.height(), 1f)))
-        return clip to preview
-    }
-
-    fun cutLassoSelection() {
-        copyLassoSelection()
-        deleteLassoSelection()
-    }
-
-    /**
-     * Puts [clip] on the page in the middle of the screen, centred there, and
-     * selects it so it can be dragged into place straight away.
-     */
-    internal fun paste(clip: InkClipboard.Clip) {
-        if (document.pages.isEmpty()) return
-        val index = currentPage.coerceIn(document.pages.indices)
-        val page = document.pages[index]
-        // Ink added to a page not read in yet would be skipped by the next save.
-        if (!ensureLoaded(page)) return
-        // Pasted ink goes where new ink goes, which a locked layer refuses.
-        if (clip.strokes.isNotEmpty() && refuseLockedTarget()) return
-        pageLocalInto(width / 2f, height / 2f, index, shapeEnd)
-        val dx = shapeEnd[0].coerceIn(0f, page.width) - clip.bounds.centerX()
-        val dy = shapeEnd[1].coerceIn(0f, page.height) - clip.bounds.centerY()
-        val target = document.layers.target
-        // On the target layer, not the one it was copied from: that may be
-        // locked or hidden by now, or belong to another note altogether.
-        val copies = clip.strokes.map { translate(it, dx, dy).also { copy -> StrokeLayers.set(copy, target) } }
-        val group = nextEditGroup++
-        for (copy in copies) {
-            page.strokes += copy
-            undoStack += Edit.Drawn(page, copy, group)
-        }
-        val pictures = clip.images.mapNotNull { (image, bitmap) ->
-            // Same note: the file is already here. Another note: bring the pixels in.
-            val id = if (imageLoader?.invoke(image.id) != null) image.id
-                else bitmap?.let { imageAdder?.invoke(it) } ?: return@mapNotNull null
-            image.copy(id = id, x = image.x + dx, y = image.y + dy).also { it.locked = false }
-        }
-        for (picture in pictures) {
-            page.images += picture
-            undoStack += Edit.ImageAddedInGroup(page, picture, group)
-        }
-        redoStack.clear()
-        clearLassoSelection()
-        lassoPage = index
-        lassoStrokes += copies
-        lassoImages += pictures
-        lassoBounds.set(clip.bounds)
-        lassoBounds.offset(dx, dy)
-        afterEdit(page)
-        onLassoSelected?.invoke(lassoSelectionSize())
-    }
-
-    private fun replaceLassoStrokes(page: Page, before: List<Stroke>, after: List<Stroke>, group: Long = 0L) {
-        swapStrokes(page, before, after)
-        undoStack += Edit.Moved(page, before, after, group)
-        redoStack.clear()
-        lassoStrokes.clear()
-        lassoStrokes += after
-        recomputeLassoBounds()
-        afterEdit(page)
-    }
-
-    /** Rebuilds [stroke] with every input position passed through [map]. */
-    private inline fun mapInputs(stroke: Stroke, brush: Brush = stroke.brush, map: (Float, Float, FloatArray) -> Unit): Stroke {
-        val inputs = MutableStrokeInputBatch()
-        val scratch = StrokeInput()
-        val point = FloatArray(2)
-        for (i in 0 until stroke.inputs.size) {
-            val input = stroke.inputs.populate(i, scratch)
-            map(input.x, input.y, point)
-            inputs.add(
-                type = input.toolType,
-                x = point[0],
-                y = point[1],
-                elapsedTimeMillis = input.elapsedTimeMillis,
-                pressure = input.pressure,
-                tiltRadians = input.tiltRadians,
-                orientationRadians = input.orientationRadians,
-            )
-        }
-        return Stroke(brush, inputs)
-    }
-
-    /** Throws away what the loop caught. */
-    fun deleteLassoSelection() {
-        val page = pageOf(lassoPage) ?: return
-        if (!hasLassoSelection()) return
-        val group = nextEditGroup++
-        val gone = lassoStrokes.toList()
-        val goneSet: MutableSet<Stroke> = Collections.newSetFromMap(IdentityHashMap())
-        goneSet.addAll(gone)
-        page.strokes.removeAll(goneSet::contains)
-        undoStack += Edit.Erased(page, gone, group)
-        for (image in lassoImages) {
-            val at = page.images.indexOfFirst { it === image }
-            if (at < 0) continue
-            page.images.removeAt(at)
-            undoStack += Edit.ImageRemoved(page, image, at, group)
-        }
-        redoStack.clear()
-        clearLassoSelection()
-        afterEdit(page)
-    }
-
-    fun clearLassoSelection() {
-        val had = hasLassoSelection()
-        movingLasso = false
-        liftedLassoStrokes = null
-        lassoStrokes.clear()
-        lassoImages.clear()
-        clearLassoPreview()
-        lassoBounds.setEmpty()
-        lassoDx = 0f
-        lassoDy = 0f
-        dry.invalidate()
-        if (had) onLassoSelected?.invoke(0)
-    }
-
-    /** Lifts or lowers the strip under the finger. True when there was one. */
-    private fun tapStrokeAt(screenX: Float, screenY: Float, index: Int): Boolean {
+    internal fun tapStrokeAt(screenX: Float, screenY: Float, index: Int): Boolean {
         val callback = onStrokeTapped ?: return false
         val page = document.pages[index]
         pageLocalInto(screenX, screenY, index, maskProbe)
@@ -8968,7 +5426,7 @@ class InkCanvasView @JvmOverloads constructor(
         return callback(index, stroke)
     }
 
-    private fun toggleMaskAt(screenX: Float, screenY: Float, index: Int): Boolean {
+    internal fun toggleMaskAt(screenX: Float, screenY: Float, index: Int): Boolean {
         val page = pageOf(index) ?: return false
         if (page.masks.isEmpty()) return false
         pageLocalInto(screenX, screenY, index, maskProbe)
@@ -9024,335 +5482,25 @@ class InkCanvasView @JvmOverloads constructor(
         afterEdit(page)
     }
 
-    /** Places a picture in the middle of the page now on screen. */
-    fun insertImage(imageId: String, aspect: Float) {
-        val index = currentPage.coerceIn(0, document.pages.size - 1)
-        val page = document.pages[index]
-        val width = page.width * IMAGE_INSERT_FRACTION
-        val height = if (aspect > 0f) width / aspect else width
-        val image = PageImage(
-            id = imageId,
-            x = (page.width - width) / 2f,
-            y = (page.height - height) / 2f,
-            width = width,
-            height = height,
-        )
-        page.images += image
-        undoStack += Edit.ImageAdded(page, image)
-        redoStack.clear()
-        select(image, page)
-        afterEdit(page)
-    }
-
-    fun selectedTextBox(): PageImage? = selectedImage?.takeIf { it.textContent != null }
-
-    /** Where point [x], [y] of page [pageIndex] is in the window, in pixels. */
-    fun windowPointOfPage(pageIndex: Int, x: Float, y: Float): android.graphics.PointF {
-        val point = floatArrayOf(document.leftOf(pageIndex) + x, document.topOf(pageIndex) + y)
-        documentToScreen.mapPoints(point)
-        val at = IntArray(2)
-        getLocationInWindow(at)
-        return android.graphics.PointF(point[0] + at[0], point[1] + at[1])
-    }
-
-    /** How many screen pixels a page unit is at the zoom in use. */
-    fun pageScaleOnScreen(): Float = currentScale()
 
     /** A text box was resized by hand: the host draws its text again to the box's new width. */
     var onTextBoxResized: ((PageImage) -> Unit)? = null
 
-    /** Whether a page index from this view (as [pageIndexOfImage] gives it) means off the pages, the whiteboard. */
-    fun isBoard(index: Int): Boolean = index == BOARD_INDEX
-
-    /** The page a picture or text box is on, [BOARD_INDEX] for one off the pages, or -1. */
-    fun pageIndexOfImage(image: PageImage): Int {
-        if (document.board.images.any { it === image }) return BOARD_INDEX
-        return document.pages.indexOfFirst { page -> page.images.any { it === image } }
-    }
-
-    fun putTextBox(imageId: String, bitmapWidth: Int, bitmapHeight: Int, content: TextBoxContent,
-        replacing: PageImage? = null, at: Triple<Int, Float, Float>? = null, box: Int = PageImage.BOX_NONE) {
-        val page = if (replacing != null) {
-            (document.pages.firstOrNull { replacing in it.images } ?: document.board.takeIf { replacing in it.images }) ?: return
-        } else pageOf(at?.first ?: currentPage) ?: return
-        val boxWidth = bitmapWidth / 2f
-        val boxHeight = bitmapHeight / 2f
-        val image = replacing?.copy(id = imageId, width = boxWidth, height = boxHeight, textContent = content)
-            ?: PageImage(imageId, at?.second ?: (page.width - boxWidth).coerceAtLeast(0f) / 2f,
-                at?.third ?: (page.height - boxHeight).coerceAtLeast(0f) / 2f,
-                boxWidth, boxHeight, content, box = box)
-        if (replacing != null) {
-            val at = page.images.indexOf(replacing)
-            page.images[at] = image
-            undoStack += Edit.ImageReplaced(page, replacing, image, at)
-        } else {
-            page.images += image
-            undoStack += Edit.ImageAdded(page, image)
-        }
-        redoStack.clear()
-        select(image, page)
-        afterEdit(page)
-    }
-
-    fun deleteSelectedImage() {
-        val image = selectedImage ?: return
-        val page = selectedImagePage ?: return
-        val at = page.images.indexOf(image)
-        if (at < 0) return
-        page.images.removeAt(at)
-        undoStack += Edit.ImageRemoved(page, image, at)
-        redoStack.clear()
-        select(null, null)
-        afterEdit(page)
-    }
-
-    fun clearImageSelection() = select(null, null)
-
-    fun selectedPicture(): PageImage? = selectedImage?.takeIf { it.textContent == null && it.box == PageImage.BOX_NONE }
-
-    fun selectedImageBox(): Int = selectedImage?.box ?: PageImage.BOX_NONE
-
     /** A text box or sticky note was tapped twice; open it for editing. */
     var onEditTextBox: (() -> Unit)? = null
-    private var lastImageTap = 0L
-    private var pendingTextEdit = false
-
-    /**
-     * Puts picture [imageId] where the part [area] (fractions of the selected
-     * picture's box) of the selected picture was: a crop keeps what it kept in place.
-     */
-    fun replaceSelectedImage(imageId: String, area: RectF = RectF(0f, 0f, 1f, 1f)) {
-        val image = selectedImage ?: return
-        val page = selectedImagePage ?: return
-        val at = page.images.indexOf(image)
-        if (at < 0) return
-        val after = image.copy(
-            id = imageId,
-            x = image.x + area.left * image.width,
-            y = image.y + area.top * image.height,
-            width = area.width() * image.width,
-            height = area.height() * image.height,
-        )
-        page.images[at] = after
-        undoStack += Edit.ImageReplaced(page, image, after, at)
-        redoStack.clear()
-        select(after, page)
-        afterEdit(page)
-    }
-
-    fun setSelectedImageOpacity(opacity: Float) {
-        val image = selectedImage ?: return
-        image.opacity = opacity.coerceIn(0.05f, 1f)
-        selectedImagePage?.let { afterEdit(it) }
-    }
-
-    fun rotateSelectedImage(degrees: Float) {
-        val image = selectedImage ?: return
-        val page = selectedImagePage ?: return
-        val at = page.images.indexOf(image)
-        if (at < 0) return
-        val after = image.copy().also { it.rotation = (image.rotation + degrees) % 360f }
-        page.images[at] = after
-        undoStack += Edit.ImageReplaced(page, image, after, at)
-        redoStack.clear()
-        select(after, page)
-        afterEdit(page)
-    }
-
-    private fun select(image: PageImage?, page: Page?) {
-        selectedImage = image
-        selectedImagePage = page
-        dry.invalidate()
-        onImageSelected?.invoke(image != null)
-    }
-
-    private fun beginImageGesture(event: MotionEvent, index: Int) {
-        val page = pageOf(index) ?: return
-        pageLocalInto(event.x, event.y, index, imageGrab)
-        val x = imageGrab[0]
-        val y = imageGrab[1]
-        // The handle is a fixed size on screen, so it stays grabbable however
-        // far the page is zoomed out.
-        val grab = IMAGE_HANDLE_PX / currentScale()
-        val hit = page.images.lastOrNull {
-            (selectLocked || !it.locked) &&
-            x >= it.x - grab && x <= it.x + it.width + grab &&
-                y >= it.y - grab && y <= it.y + it.height + grab
-        }
-        if (hit == null) {
-            select(null, null)
-            // Open the editor only after the stylus lifts, so the dialog cannot
-            // steal ACTION_UP and leave the canvas stuck in an active gesture.
-            if (textMode) pendingTextPlacement = Triple(index, x, y)
-            return
-        }
-        // A second tap on a text box or sticky note already in hand opens it for editing.
-        if (hit === selectedImage && hit.textContent != null &&
-            event.eventTime - lastImageTap < DOUBLE_TAP_MS && onEditTextBox != null) {
-            lastImageTap = 0L
-            pendingTextEdit = true
-            return
-        }
-        lastImageTap = event.eventTime
-        select(hit, page)
-        resizingImage = hypot(x - (hit.x + hit.width), y - (hit.y + hit.height)) <= grab
-        movingImage = !resizingImage
-        if (movingImage && hit.box != PageImage.BOX_NONE) {
-            // A container moves as a selection of itself and everything on it.
-            clearLassoSelection()
-            lassoPage = index
-            lassoImages += hit
-            addContainedBy(page, hit)
-            recomputeLassoBounds()
-            movingImage = false
-            movingLasso = true
-            liftedLassoStrokes = Collections.newSetFromMap(IdentityHashMap<Stroke, Boolean>()).apply { addAll(lassoStrokes) }
-            lassoGrab[0] = x
-            lassoGrab[1] = y
-            lassoDx = 0f
-            lassoDy = 0f
-        }
-    }
-
-    /** Ink and pictures whose middles lie on [container], added to the lasso selection. */
-    private fun addContainedBy(page: Page, container: PageImage) {
-        if (container.collapsed) return
-        val right = container.x + container.width
-        val bottom = container.y + container.height
-        for (stroke in dry.strokesIn(page, container.x, container.y, right, bottom)) {
-            val b = stroke.shape.computeBoundingBox() ?: continue
-            val cx = (b.xMin + b.xMax) / 2f
-            val cy = (b.yMin + b.yMax) / 2f
-            if (cx in container.x..right && cy in container.y..bottom && onActiveLayer(stroke) && stroke !in lassoStrokes) lassoStrokes += stroke
-        }
-        for (image in page.images) {
-            if (image === container || lassoImages.any { it === image }) continue
-            val cx = image.x + image.width / 2f
-            val cy = image.y + image.height / 2f
-            if (cx in container.x..right && cy in container.y..bottom) lassoImages += image
-        }
-    }
-
-    /** Folds the selected sticky note to a tab, or unfolds it. */
-    fun toggleSelectedFolded() {
-        val image = selectedImage ?: return
-        val page = selectedImagePage ?: return
-        foldSticky(page, image)
-    }
-
-    private fun foldSticky(page: Page, image: PageImage) {
-        val at = page.images.indexOf(image)
-        if (at < 0 || image.box != PageImage.BOX_STICKY) return
-        val after = if (image.collapsed) image.copy(width = image.expandedWidth, height = image.expandedHeight)
-            .also { it.collapsed = false }
-        else image.copy(width = PageImage.FOLDED_SIZE, height = PageImage.FOLDED_SIZE).also {
-            it.collapsed = true
-            it.expandedWidth = image.width
-            it.expandedHeight = image.height
-        }
-        page.images[at] = after
-        undoStack += Edit.ImageReplaced(page, image, after, at)
-        redoStack.clear()
-        select(after, page)
-        afterEdit(page)
-    }
-
-    /** A finger tap on a folded sticky note opens it. True when there was one there. */
-    private fun unfoldAt(screenX: Float, screenY: Float): Boolean {
-        scratch[0] = screenX
-        scratch[1] = screenY
-        screenToDocument.mapPoints(scratch)
-        val index = document.pageAt(scratch[0], scratch[1])
-        if (index < 0) return false
-        val page = document.pages[index]
-        pageLocalInto(screenX, screenY, index, scratch)
-        val hit = page.images.lastOrNull {
-            it.collapsed && scratch[0] in it.x..(it.x + it.width) && scratch[1] in it.y..(it.y + it.height)
-        } ?: return false
-        foldSticky(page, hit)
-        clearImageSelection()
-        return true
-    }
-
-    private fun dragImage(event: MotionEvent, pointerIndex: Int) {
-        val image = selectedImage ?: return
-        val page = selectedImagePage ?: return
-        val index = if (page === document.board) BOARD_INDEX else document.pages.indexOf(page)
-        if (index == -1) return
-        pageLocalInto(event.getX(pointerIndex), event.getY(pointerIndex), index, imagePoint)
-        if (resizingImage) {
-            val aspect = if (image.height > 0f) image.width / image.height else 1f
-            // Width leads and height follows, so a picture never gets squashed.
-            val width = (imagePoint[0] - image.x).coerceAtLeast(IMAGE_MIN_SIZE)
-            image.width = width
-            image.height = if (!keepAspect) (imagePoint[1] - image.y).coerceAtLeast(IMAGE_MIN_SIZE)
-                else if (aspect > 0f) width / aspect else width
-        } else {
-            image.x += imagePoint[0] - imageGrab[0]
-            image.y += imagePoint[1] - imageGrab[1]
-            imageGrab[0] = imagePoint[0]
-            imageGrab[1] = imagePoint[1]
-        }
-        dry.postInvalidateOnAnimation()
-    }
-
-    private fun updateReadButtonCapture(event: MotionEvent, pointerIndex: Int) {
-        for (historyIndex in 0 until event.historySize) {
-            readButtonGesture.move(event.getHistoricalX(pointerIndex, historyIndex),
-                event.getHistoricalY(pointerIndex, historyIndex))
-        }
-        readButtonGesture.move(event.getX(pointerIndex), event.getY(pointerIndex))
-        if (!readButtonGesture.dragging) return
-        if (!capturing) {
-            // Clear the text overlay without resetting the active button drag.
-            selectionCancelledAt = ++selectionSerial
-            selectionAnchor = null
-            if (selection != null) setSelection(null)
-        }
-        capturing = true
-        pageLocalInto(event.getX(pointerIndex), event.getY(pointerIndex), capturePage, shapeEnd)
-        captureRect.set(min(shapeStart[0], shapeEnd[0]), min(shapeStart[1], shapeEnd[1]),
-            max(shapeStart[0], shapeEnd[0]), max(shapeStart[1], shapeEnd[1]))
-        dry.postInvalidateOnAnimation()
-    }
+    internal var lastImageTap = 0L
+    internal var pendingTextEdit = false
 
     /** The page the last capture was taken from, for linking a pasted copy back to it. */
     var lastCapturePage = -1
         private set
-
-    /**
-     * Puts a picture on the current page, grouped with a link to [link] - the
-     * same "page:" and "note:" targets the link dialog makes - so tapping it
-     * goes where it came from.
-     */
-    fun insertLinkedImage(imageId: String, aspect: Float, link: String) {
-        insertImage(imageId, aspect)
-        val image = selectedImage ?: return
-        val page = document.pages.firstOrNull { p -> p.images.any { it === image } } ?: return
-        val group = StrokeTags.newGroup()
-        image.group = group
-        page.links[group] = link
-        afterEdit(page)
-        // Both ways within the note: the page it was taken from keeps a tab
-        // that opens the page it went to, as the copy links back to it.
-        // Across notes the other note is not open here, and the link stays
-        // one way.
-        val sourceId = link.removePrefix("page:").takeIf { link.startsWith("page:") } ?: return
-        val source = document.pages.indexOfFirst { it.id == sourceId }
-        val target = document.pages.indexOf(page)
-        if (noteId.isBlank() || source < 0 || target < 0 || source == target) return
-        val back = PageAttachment(PageAttachment.Kind.PAGE, text = "Copied to page ${target + 1}",
-            noteId = noteId, pageIndex = target)
-        if (document.pages[source].attachments.none { it == back }) addPageAttachment(source, back)
-    }
-
     // ---- in-note search results ------------------------------------------
 
     /** The page an in-note search result is being shown on, or -1. */
-    private var searchHitPage = -1
+    internal var searchHitPage = -1
     /** Its boxes in page-local units; empty flashes the whole page instead. */
-    private var searchHitRects: List<RectF> = emptyList()
-    private val clearSearchHit = Runnable {
+    internal var searchHitRects: List<RectF> = emptyList()
+    internal val clearSearchHit = Runnable {
         searchHitPage = -1
         searchHitRects = emptyList()
         dry.invalidate()
@@ -9423,7 +5571,7 @@ class InkCanvasView @JvmOverloads constructor(
         finishCapture()
     }
 
-    private fun finishCapture() {
+    internal fun finishCapture() {
         capturing = false
         lastCapturePage = capturePage
         val page = document.pages.getOrNull(capturePage)
@@ -9461,7 +5609,7 @@ class InkCanvasView @JvmOverloads constructor(
      * A capture taken off the pages: [rect] in document units, with each page it
      * reaches over taken as a region of its own, and the board's ink over them.
      */
-    private fun finishBoardCapture(rect: RectF) {
+    internal fun finishBoardCapture(rect: RectF) {
         val pieces = document.pages.indices.mapNotNull { index ->
             val page = document.pages[index]
             val left = document.leftOf(index)
@@ -9501,7 +5649,7 @@ class InkCanvasView @JvmOverloads constructor(
      * capture is, then the board's ink, built near the region's corner (the
      * board's numbers are large; see the board's own drawing).
      */
-    private fun renderBoardRegion(region: CaptureRegion, requestedScale: Float): Bitmap? = runCatching {
+    internal fun renderBoardRegion(region: CaptureRegion, requestedScale: Float): Bitmap? = runCatching {
         val rect = region.rect
         val wanted = requestedScale.takeIf { it.isFinite() && it > 0f } ?: 1f
         val scale = wanted * BitmapBudget.scaleFor(capturePixels(rect.width(), wanted), capturePixels(rect.height(), wanted))
@@ -9551,7 +5699,7 @@ class InkCanvasView @JvmOverloads constructor(
     }.getOrNull()
 
     /** [stroke] built again moved by (-[dx], -[dy]), at [epsilon]: small numbers for a board stroke far down a note. */
-    private fun nearOrigin(stroke: Stroke, dx: Float, dy: Float, epsilon: Float): Stroke? = runCatching {
+    internal fun nearOrigin(stroke: Stroke, dx: Float, dy: Float, epsilon: Float): Stroke? = runCatching {
         val scratch = StrokeInput()
         val inputs = MutableStrokeInputBatch()
         for (i in 0 until stroke.inputs.size) {
@@ -9568,7 +5716,7 @@ class InkCanvasView @JvmOverloads constructor(
      * brush comes out as it is seen; on a bitmap of its own only where that
      * is not available.
      */
-    private fun renderRegion(
+    internal fun renderRegion(
         rect: RectF,
         pageWidth: Float,
         pageHeight: Float,
@@ -9596,7 +5744,7 @@ class InkCanvasView @JvmOverloads constructor(
     }.getOrNull()
 
     /** [renderRegion]'s drawing, on whichever canvas it is given; see [renderOnGpu] for [spent]. */
-    private fun paintRegion(
+    internal fun paintRegion(
         canvas: Canvas,
         rect: RectF,
         pageWidth: Float,
@@ -9662,21 +5810,21 @@ class InkCanvasView @JvmOverloads constructor(
         }
     }
 
-    private var erasePartialAtStart = false
-    private val partialEraseBatch = EraseBatch()
-    private val eraseTransaction = EraseTransaction<Stroke>()
-    private var eraseFramePosted = false
-    private val eraseFrame = Choreographer.FrameCallback {
+    internal var erasePartialAtStart = false
+    internal val partialEraseBatch = EraseBatch()
+    internal val eraseTransaction = EraseTransaction<Stroke>()
+    internal var eraseFramePosted = false
+    internal val eraseFrame = Choreographer.FrameCallback {
         eraseFramePosted = false
         if (!disposed && erasing) flushPartialErase()
     }
 
-    private fun cancelEraseFrame() {
+    internal fun cancelEraseFrame() {
         if (eraseFramePosted) Choreographer.getInstance().removeFrameCallback(eraseFrame)
         eraseFramePosted = false
     }
 
-    private fun eraseAlong(event: MotionEvent, pointerIndex: Int, force: Boolean = false) {
+    internal fun eraseAlong(event: MotionEvent, pointerIndex: Int, force: Boolean = false) {
         if (!erasePartialAtStart) { eraseWholeAlong(event, pointerIndex, force); return }
         val page = activePage ?: return
         val index = if (page === document.board) BOARD_INDEX else document.pages.indexOf(page)
@@ -9700,7 +5848,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Classify every sweep against the original stroke, then rebuild each retained piece once. */
-    private fun flushPartialErase() {
+    internal fun flushPartialErase() {
         cancelEraseFrame()
         val k = partialEraseBatch.count
         if (k == 0) return
@@ -9768,7 +5916,7 @@ class InkCanvasView @JvmOverloads constructor(
         }
     }
 
-    private fun eraseWholeAlong(event: MotionEvent, pointerIndex: Int, force: Boolean = false) {
+    internal fun eraseWholeAlong(event: MotionEvent, pointerIndex: Int, force: Boolean = false) {
         val page = activePage ?: return
         val onBoard = page === document.board
         val index = if (onBoard) BOARD_INDEX else document.pages.indexOf(page)
@@ -9905,18 +6053,18 @@ class InkCanvasView @JvmOverloads constructor(
         dry.postInvalidateOnAnimation()
     }
 
-    private val highlighterFamily by lazy { Tool.HIGHLIGHTER.brushFamily() }
+    internal val highlighterFamily by lazy { Tool.HIGHLIGHTER.brushFamily() }
 
-    private fun isHighlighter(stroke: Stroke): Boolean =
+    internal fun isHighlighter(stroke: Stroke): Boolean =
         stroke.brush.family.let { it === highlighterFamily || it == highlighterFamily }
 
-    private fun erasable(stroke: Stroke): Boolean =
+    internal fun erasable(stroke: Stroke): Boolean =
         if (isHighlighter(stroke)) eraseHighlighter else eraseInk
 
     /** The pieces of [stroke] the eraser swept a→b did not reach, or null if it reached none. */
-    private val partialEraseWorkspace = PartialEraseWorkspace()
+    internal val partialEraseWorkspace = PartialEraseWorkspace()
 
-    private fun prepareErasePoints(stroke: Stroke) {
+    internal fun prepareErasePoints(stroke: Stroke) {
         val inputs = stroke.inputs
         partialEraseWorkspace.prepare(inputs.size)
         val sample = StrokeInput()
@@ -9927,7 +6075,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     @OptIn(androidx.ink.brush.ExperimentalInkCustomBrushApi::class)
-    private fun splitStroke(stroke: Stroke, sweeps: FloatArray, sweepCount: Int): List<Stroke>? {
+    internal fun splitStroke(stroke: Stroke, sweeps: FloatArray, sweepCount: Int): List<Stroke>? {
         val inputs = stroke.inputs
         val count = inputs.size
         if (count == 0) return null
@@ -9965,17 +6113,17 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Pressure, tilt and orientation are absent as -1; between absent and present stays absent. */
-    private fun lerpInput(a: Float, b: Float, t: Float): Float =
+    internal fun lerpInput(a: Float, b: Float, t: Float): Float =
         if (a < 0f || b < 0f) a else a + (b - a) * t
 
-    private fun sealEraseHistory() {
+    internal fun sealEraseHistory() {
         val page = activePage ?: return
         val patch = eraseTransaction.finish(page.strokes) ?: return
         undoStack += Edit.Erased(page,patch.removed,activeEraseGroup,patch.removedAt)
         patch.added.forEachIndexed { i,stroke -> undoStack += Edit.Drawn(page,stroke,activeEraseGroup,patch.addedAt[i]) }
     }
 
-    private fun finishEraseGesture() {
+    internal fun finishEraseGesture() {
         flushPartialErase()
         sealEraseHistory()
         if (!eraseChanged) return
@@ -9983,7 +6131,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Removes finished live strokes after the frame that draws them dry is committed; see CompatWetInkView.handOff. */
-    private fun retireWetAfterFrame(ids: Set<InProgressStrokeId>) {
+    internal fun retireWetAfterFrame(ids: Set<InProgressStrokeId>) {
         if (ids.isEmpty()) return
         if (!isAttachedToWindow || disposed) { wet.removeFinishedStrokes(ids); return }
         var retired = false
@@ -10120,7 +6268,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Where a pen stroke was started, and as what, until Ink hands it back finished. */
-    private class WetStart(
+    internal class WetStart(
         val page: Page,
         val mask: Boolean,
         /** Where a board stroke was built from; it goes back by this at pen-up. */
@@ -10133,7 +6281,7 @@ class InkCanvasView @JvmOverloads constructor(
         /** Held still at its end long enough to be straightened or recognised; see holdToDraw. */
         var recognize = false
     }
-    private val wetStarts = HashMap<InProgressStrokeId, WetStart>()
+    internal val wetStarts = HashMap<InProgressStrokeId, WetStart>()
 
     /**
      * Erases the ink [scribble] scribbles over, as part of edit [group]. Runs
@@ -10141,7 +6289,7 @@ class InkCanvasView @JvmOverloads constructor(
      * lies under the scribble and whose ink it touches go, so a scribble across
      * the end of a long line does not take the whole line with it.
      */
-    private fun scribbleOut(page: Page, scribble: Stroke, group: Long): Boolean {
+    internal fun scribbleOut(page: Page, scribble: Stroke, group: Long): Boolean {
         val inputs = scribble.inputs
         val count = inputs.size
         if (count < 8) return false
@@ -10177,7 +6325,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** What [stroke] looks like as a shape; [held] strokes asked to be one, so more shapes qualify. */
-    private fun recognizeStroke(stroke: Stroke, held: Boolean): RecognizedShape? {
+    internal fun recognizeStroke(stroke: Stroke, held: Boolean): RecognizedShape? {
         val sample = StrokeInput()
         val points = (0 until stroke.inputs.size).map { index ->
             stroke.inputs.populate(index, sample)
@@ -10187,7 +6335,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     /** Committed ink and paper. Wet ink keeps its own front buffer above this. */
-    private inner class DryLayer(context: Context) : android.view.View(context) {
+    internal inner class DryLayer(context: Context) : android.view.View(context) {
         var lastVisibleStrokes = 0
             private set
         var lastDrawMs = 0.0
@@ -10775,8 +6923,8 @@ class InkCanvasView @JvmOverloads constructor(
             return twin ?: stroke
         }
 
-        private val strokeIndexes = IdentityHashMap<Page, StrokeGrid>()
-        private val textLayouts = java.util.WeakHashMap<PageImage, TextRender>()
+        internal val strokeIndexes = IdentityHashMap<Page, StrokeGrid>()
+        internal val textLayouts = java.util.WeakHashMap<PageImage, TextRender>()
         private val foldPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val inkBitmaps = object : LruCache<String, CachedInk>(48 * 1024 * 1024) {
             override fun sizeOf(key: String, value: CachedInk): Int = value.bitmap.byteCount
@@ -10986,63 +7134,40 @@ class InkCanvasView @JvmOverloads constructor(
          * page is recorded into the other. The glass follows the page again
          * when it next records, once the pen and the page are at rest.
          */
-        private val pageNodes = Array(3) { android.graphics.RenderNode("notesis-page-$it") }
-        private var liveNode = 0
-        private val heldNodes = intArrayOf(-1, -1)
+        private val glassBackdrop = GlassBackdropHost(
+            view = this,
+            isActive = { glassBackdropActive },
+            holdBackdrop = { holdGlassBackdrop() },
+            pageTone = { pageTone },
+            pageTonePaint = { pageTonePaint },
+            viewRotation = { viewRotation },
+            contentSignature = { backdropContentSignature() },
+        )
 
-        /**
-         * Counted up each time the page is recorded again. The glass reads it
-         * while it records, so a page that changes while it may follow brings
-         * a new recording; while it holds still, it is not read and costs nothing.
-         */
-        private val pageVersion = androidx.compose.runtime.mutableIntStateOf(0)
+        fun notePenPoint(screenX: Float, screenY: Float) = glassBackdrop.notePenPoint(screenX, screenY)
+        fun notePenUp(nowNanos: Long) = glassBackdrop.notePenUp(nowNanos)
+        fun cancelGlassRefresh() = glassBackdrop.cancelGlassRefresh()
+        override fun onDetachedFromWindow() { glassBackdrop.cancelGlassRefresh(); super.onDetachedFromWindow() }
+        fun clearGlassHold() = glassBackdrop.clearGlassHold()
+        val glassWatching: Boolean get() = glassBackdrop.glassWatching
+        fun holdForBackdrop(): android.graphics.RenderNode? = glassBackdrop.holdForBackdrop()
 
-        /** Whether any glass has taken the page to look through. */
-        val glassWatching: Boolean get() = heldNodes[0] >= 0
-
-        /** The page as last recorded, held still from now on for the glass; null before the first. */
-        fun holdForBackdrop(): android.graphics.RenderNode? {
-            pageVersion.intValue
-            val node = pageNodes[liveNode]
-            if (!node.hasDisplayList()) return null
-            if (heldNodes[0] != liveNode) {
-                heldNodes[1] = heldNodes[0]
-                heldNodes[0] = liveNode
-            }
-            return node
+        private fun backdropContentSignature(): Long {
+            var h = 17L
+            h = h * 31L + java.lang.Float.floatToRawIntBits(currentScale()).toLong()
+            h = h * 31L + java.lang.Float.floatToRawIntBits(viewRotation).toLong()
+            h = h * 31L + java.lang.Float.floatToRawIntBits(matrixValues[Matrix.MTRANS_X]).toLong()
+            h = h * 31L + java.lang.Float.floatToRawIntBits(matrixValues[Matrix.MTRANS_Y]).toLong()
+            h = h * 31L + width.toLong()
+            h = h * 31L + height.toLong()
+            h = h * 31L + pageTone.toLong()
+            h = h * 31L + document.board.revision
+            val current = document.pages.getOrNull(currentPage)
+            if (current != null) h = h * 31L + current.revision + current.meshRevision * 7L
+            return h
         }
 
-        override fun draw(canvas: Canvas) {
-            if (!canvas.isHardwareAccelerated) {
-                super.draw(canvas)
-                return
-            }
-            // Following a finger, where that is chosen, the glass sees the page move.
-            // The ink just written reaches it as soon as the stroke ends, by default.
-            // A held display list references this node directly. Merely pausing
-            // the Compose recording cannot stop lens work if we mutate it here.
-            val hold = heldNodes[0] >= 0 && androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { holdGlassBackdrop() }
-            val follow = glassFollowsPage(InteractionGovernor.state, LabPerformance.glassFollowsScroll, LabPerformance.glassInk, hold)
-            val target = pageNodeToRecord(liveNode, heldNodes[0], heldNodes[1], follow)
-            liveNode = target
-            val pageNode = pageNodes[target]
-            pageNode.setPosition(0, 0, width, height)
-            // Turned, the page reaches past the view's edges into the screen's corners.
-            pageNode.setClipToBounds(viewRotation == 0f)
-            pageNode.setUseCompositingLayer(pageTone != PAGE_TONE_NORMAL, pageTonePaint)
-            val recording = pageNode.beginRecording(width, height)
-            try {
-                super.draw(recording)
-            } finally {
-                pageNode.endRecording()
-            }
-            canvas.drawRenderNode(pageNode)
-            // This view may be drawn inside Compose's drawing, which notes what
-            // is read: reading the count here as well would make every recording
-            // ask for the next.
-            androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { pageVersion.intValue++ }
-        }
-
+        override fun draw(canvas: Canvas) = glassBackdrop.drawThroughBackdrop(canvas) { super.draw(it) }
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val started = if (latencyMonitoringEnabled) System.nanoTime() else 0L
@@ -11218,6 +7343,7 @@ class InkCanvasView @JvmOverloads constructor(
                     }
                     // Over the ink, because covering it is the entire job.
                     drawMasks(scoped, scope, page)
+                    onDrawPageWorkspaceOverlay?.invoke(scoped, page, i, currentScale())
                     if (page === selectedImagePage) drawImageHandles(scoped)
                     scoped.restore()
                 }
@@ -11367,11 +7493,10 @@ class InkCanvasView @JvmOverloads constructor(
                     if (turned) canvas.restore()
                     continue
                 }
-                // A text box draws its glyphs as vectors; its bitmap only told
-                // the layout its size. Once laid out, it is not decoded again -
-                // nor kept in the picture cache, pushing real pictures out.
-                val laidOut = if (image.textContent != null) textLayouts[image] else null
-                val bitmap = if (laidOut != null) null else loader(image.id) ?: continue
+                // A text box draws its glyphs as vectors directly from measureTextBox,
+                // never reading or depending on the archival PNG bitmap's dimensions.
+                val content = image.textContent
+                val bitmap = if (content != null) null else loader(image.id) ?: continue
                 imageRect.set(
                     image.x,
                     image.y,
@@ -11384,9 +7509,7 @@ class InkCanvasView @JvmOverloads constructor(
                     canvas.save()
                     canvas.rotate(image.rotation, imageRect.centerX(), imageRect.centerY())
                 }
-                val content = image.textContent
                 if (content == null) {
-                    // Pictures always have one: only a laid-out text box skips the load.
                     val picture = bitmap!!
                     if (image.opacity < 1f) {
                         bitmapPaint.alpha = (image.opacity * 255).toInt()
@@ -11394,21 +7517,27 @@ class InkCanvasView @JvmOverloads constructor(
                         bitmapPaint.alpha = 255
                     } else canvas.drawBitmap(picture, null, imageRect, bitmapPaint)
                 } else {
-                    // Text boxes keep a bitmap for old files and export, but on
-                    // screen their glyphs are laid out as vectors. Scaling a
-                    // stored bitmap was the pixelated type seen at zoom levels.
-                    val text = laidOut ?: textLayouts.getOrPut(image) {
-                        val source = bitmap!!
-                        val logicalWidth = source.width / 2f
-                        val logicalHeight = source.height / 2f
-                        val width = (logicalWidth - content.textInset() * 2f).toInt().coerceAtLeast(1)
-                        TextRender(textBoxLayout(content, width, 1f), logicalWidth, logicalHeight)
+                    // Unified layout metrics: screen placement and bitmap sizing use the exact
+                    // same measureTextBox() output, so no glyph, formula or table ever clips.
+                    val text = textLayouts.getOrPut(image) {
+                        TextRender(measureTextBox(content, TEXT_BOX_SCALE))
+                    }
+                    val metrics = text.metrics
+                    val boxW = metrics.boxWidthPx.toFloat()
+                    val boxH = metrics.boxHeightPx.toFloat()
+                    // Keep box dimensions aligned with the measured metrics unless the user is
+                    // actively dragging a resize handle on this box right now.
+                    val resizingNow = image === selectedImage && resizingImage
+                    val drawW = if (resizingNow) image.width else maxOf(image.width, metrics.pageWidth)
+                    val drawH = if (resizingNow) image.height else maxOf(image.height, metrics.pageHeight)
+                    if (!resizingNow && (drawW != image.width || drawH != image.height)) {
+                        image.width = drawW
+                        image.height = drawH
                     }
                     canvas.save()
-                    canvas.clipRect(imageRect)
                     canvas.translate(imageRect.left, imageRect.top)
-                    canvas.scale(image.width / text.logicalWidth, image.height / text.logicalHeight)
-                    drawTextBox(canvas, content, text.layout, text.logicalWidth, text.logicalHeight, 1f)
+                    canvas.scale(drawW / boxW, drawH / boxH)
+                    drawTextBox(canvas, content, metrics)
                     canvas.restore()
                 }
                 if (turned) canvas.restore()
@@ -11894,256 +8023,9 @@ class InkCanvasView @JvmOverloads constructor(
         }
     }
 
-    private companion object {
-        const val MIN_SCALE = 0.1f
-
-        /** How far past fit-to-width the zoom goes: 10x, which reads as 1000%. */
-        const val MAX_ZOOM = 10f
-        /** The zoom, as a multiple of the fit, past which a pinch adds rather than multiplies. See [pinchedScale]. */
-        private const val LINEAR_ZOOM_FROM = 2.5f
-        // 페이지 폭과 태블릿의 실제 콘텐츠 폭을 1:1로 맞춥니다.
-        const val FIT_MARGIN = 1f
-        const val HIGHLIGHT_ALPHA = 0x66000000
-        const val RULE_SPACING = 60f
-        const val PAGE_TOP_MARGIN_PX = 24f
-        /** How many pages' worth an endless page grows by when the view nears its end. */
-        const val ENDLESS_GROWTH = 4f
-        const val REFINE_DEBOUNCE_MS = 200L
-        private const val INK_CACHE_IDLE_MS = 700L
-        const val ZOOM_REPORT_INTERVAL_NS = 33_000_000L
-        const val REFINE_MARGIN_PX = 160f
-        const val MAX_UNDO_EDITS = 1000
-        const val LASSO_DUPLICATE_OFFSET = 24f
-        const val LINK_TAP_MS = 350L
-        const val PLAYBACK_HIGHLIGHT_PAD = 6f
-        /** Pages whose ink recordings are kept; the rest re-record when they come back. */
-        const val MAX_INK_NODES = 6
-        /** Strokes drawn live on top of a recording before it is re-recorded anyway. */
-        const val MAX_NODE_APPENDED = 48
-
-        /** Pen strokes' worth of ink (see inkDrawWeight) from which a page is drawn from cached tiles. */
-        const val TILED_INK_WEIGHT = 256
-        /** What one graphite pencil stroke counts for in [TILED_INK_WEIGHT], in pen strokes. */
-        const val GRAPHITE_DRAW_WEIGHT = 4
-        const val BASE_TESSELLATION_SCALE = 1f
-        /** The finest zoom a page is first read in at; see refineVisiblePages. */
-        const val LOAD_TESSELLATION_SCALE = 2f
-        /** The page index ink on the whiteboard is taken under: document coordinates, no page offset. */
-        const val BOARD_INDEX = -2
-        /** How long the pen rests over a link before what it leads to is shown. */
-        const val LINK_PREVIEW_HOLD_MS = 600L
-        const val MAX_SCREEN_BRUSHES = 256
-        /** How many whiteboard strokes may be built afresh in one frame; see boardStroke. */
-        /** Whiteboard strokes built in the frame itself; the rest go to [BOARD_BUILDER]. */
-        const val BOARD_REBUILDS_PER_FRAME = 2
-        /** Kept pictures held at once while their pages load; each is up to a screenful. */
-        const val MAX_STAND_INS = 4
-        /** Longest side, in pixels, a page is drawn at from its mesh cache to stand in while it loads. */
-        const val NATIVE_STAND_IN_PX = 2048f
-        /** The longest a finished live stroke waits for the frame that draws it on the page. */
-        const val WET_HANDOFF_TIMEOUT_MS = 250L
-        /** The widest a recorded square of the board is drawn at; past it the recording is cut, never the ink lost. */
-        const val MAX_BOARD_NODE_PX = 8192
-        /** The most pixels a board square is kept as a texture at: 2048 square, 16 MB. */
-        const val MAX_BOARD_LAYER_PIXELS = 2048L * 2048L
-        /** The grid whiteboard strokes are moved to an origin on: see boardStroke. */
-        const val BOARD_ORIGIN_STEP = 512f
-        /** A few pens, colours and zoom levels; see [currentBrush]. */
-        const val RECENT_BRUSHES = 8
-        /** Page units round a picture still drawn when just off screen: shadows, handles. */
-        const val IMAGE_CULL_MARGIN = 24f
-        const val EPSILON_SLOP = 0.00001f
-        const val PREFETCH_SETTLE_MS = 280L
-        const val FAST_VIEWPORT_PX_PER_SECOND = 2200f
-        const val PDF_PREFETCH_MIN_WIDTH = 1024
-        const val LONG_PRESS_MS = 350L
-        const val HIGHLIGHT_HEIGHT = 0.85f
-        const val MIN_FLING_VELOCITY = 80f
-        const val MAX_FLING_VELOCITY = 12000f
-        /** Higher is stickier; this lands close to the platform list fling. */
-        const val FLING_FRICTION = 3.2f
-        const val DETAIL_THRESHOLD_PX = 2048
-        const val SHADOW = 4f
-        const val SNAP_ALIGN_PX = 10f
-        /** Strokes closer than this, in page units, stand in one block for the guides: a word, a line. */
-        const val INK_BLOCK_GAP = 24f
-        const val PULL_FOR_PAGE_PX = 90f
-        const val VERTEX_HANDLE_PX = 9f
-        const val MAX_EDITABLE_INPUTS = SHAPE_EDITABLE_INPUTS
-        const val EDGE_EXCLUSION_DP = 32f
-        const val DOUBLE_TAP_ZOOM_FACTOR = 2f
-        const val STRIKE_HEIGHT = 0.08f
-        // Page units are A4 at 150dpi, so a real millimetre of page is this many of them.
-        const val IMAGE_INSERT_FRACTION = 0.5f
-        const val IMAGE_HANDLE_PX = 22f
-        const val IMAGE_MIN_SIZE = 32f
-        /** The long edge of the picture the capture dialog shows. */
-        const val CAPTURE_PREVIEW_PX = 1280f
-        /** How long a found search result stays marked, and how long a page without a known place flashes. */
-        /** How far in from the page's right edge a tap counts as the edge's. */
-        const val EDGE_TAP_ZONE_DP = 56f
-        /** How long after a tap on the edge another still adds to the run. */
-        const val EDGE_TAP_GAP_MS = 320L
-        const val SEARCH_HIT_MS = 1800L
-        const val SEARCH_FLASH_MS = 450L
-        /** Screen pixels round a marked search result. */
-        const val SEARCH_HIT_PAD_PX = 4f
-        const val CAPTURE_MAX_SCALE = 4f
-        const val LASSO_MIN_POINTS = 6
-        const val LASSO_PADDING = 10f
-        const val LASSO_SAMPLE_DISTANCE_PX = 2f
-        /** How long the pen rests at the end of a loop before it becomes a lasso. */
-        const val CIRCLE_HOLD_MS = 500L
-        /** How long the pen's performance hint outlasts the pen. */
-        const val BOOST_IDLE_MS = 2500L
-        /** A page's stand-in picture is dropped this long after the note was opened, used or not. */
-        const val PAGE_PICTURE_LIFETIME_MS = 10_000L
-        /** Room for a held stroke's samples before the buffer doubles: a few seconds of 240 Hz. */
-        const val HOLD_POINTS_INITIAL = 1024
-        /** Of touch slop: a resting pen still shakes this much. */
-        const val HOLD_SLOP_FRACTION = 0.5f
-        /** On screen: a loop smaller than this both ways is a letter o, not a lasso. */
-        const val CIRCLE_MIN_EXTENT_PX = 48f
-        const val WHOLE_CHECK_SAMPLES = 32
-        const val KEY_ZOOM_STEP = 1.25f
-        /** The reading-mode trail and tap ring: the selection's blue. */
-        /** How often the lasso's live catch is re-collected while it is drawn. */
-        private const val LASSO_PREVIEW_MS = 50L
-        /** The wash's margin round each caught stroke, in screen pixels. */
-        private const val LASSO_PREVIEW_PAD_PX = 3f
-        /** Degrees three fingers must turn before the note follows. */
-        private const val ROTATE_START_DEGREES = 12f
-        private const val MAX_TURN_POINTERS = 10
-        private const val PI_F = Math.PI.toFloat()
-        private const val THUMBNAIL_CACHE_BYTES = 24 * 1024 * 1024
-        /** Java priority 4: Android's background priority, below the UI but not starved by it. */
-        private const val THUMBNAIL_THREAD_PRIORITY = 4
-        /** How many pages are pictured at once. The PDF behind them still renders one page at a time. */
-        private const val THUMBNAIL_WORKERS = 2
-        /** The longest a thumbnail waits for the pen to lift; after that it is drawn anyway. */
-        private const val THUMBNAIL_WRITING_WAIT_MS = 4_000L
-        private const val THUMBNAIL_WRITING_POLL_MS = 16L
-        /** The zoom a page's ink is read at for its picture alone: far coarser than any page on screen. */
-        private const val THUMBNAIL_TESSELLATION_SCALE = 0.25f
-        /** Wider than this, a page picture is a close look (the page peek), kept in full colour. */
-        private const val LARGE_THUMBNAIL_PX = 640
-        const val GESTURE_TRAIL_COLOR = 0xFF3B7DDD.toInt()
-        const val MEASURED_LATENCY_REFRESH_MS = 500L
-        /** How far outside a checkbox, in screen pixels, a tap still ticks it. */
-        const val CHECKBOX_TOUCH_SLOP_PX = 14f
-        /** ln(1.15): a wheel notch zooms by about 15%. */
-        const val WHEEL_ZOOM_PER_NOTCH = 0.1398f
-        const val KEY_PAN_FRACTION = 0.15f
-        /** Pages this far either side of the screen stay in memory. */
-        const val KEEP_PAGES = 3
-        /** What every LatencyData field holds until it is filled in. */
-        const val LATENCY_UNSET = Long.MIN_VALUE
-        const val MIN_REPORT_MS = 2
-        const val MAX_REPORT_MS = 40
-        const val MASK_TAP_PX = 6f
-        const val MASK_OUTLINE_PX = 2f
-        const val MASK_OPAQUE = 0xFF000000.toInt()
-        const val MASK_SELECTION_HEIGHT = 1.15f
-
-        const val TRACE_STYLUS_DOWN = "Notesis stylus DOWN"
-        const val TRACE_STYLUS_MOVE = "Notesis stylus MOVE"
-        const val TRACE_STYLUS_UP = "Notesis stylus UP"
-        const val TRACE_STYLUS_OTHER = "Notesis stylus other"
-        const val TRACE_MESH_REFINE = "Notesis mesh/refine"
-        const val TRACE_LAYER_SETTLE = "Notesis layers/settle"
-        /** How long one "this layer is locked" message holds for the same layer. */
-        const val LOCKED_NOTICE_MS = 6_000L
-        const val TRACE_REFINE_APPLY = "Notesis refine/apply"
-
-        /** A tap this fast, moved this little, is a tap and not the start of a pan. */
-        const val TAP_MAX_MS = 250L
-        const val TAP_SLOP_PX = 28f
-        const val DOUBLE_TAP_MS = 400L
-        const val DOUBLE_TAP_SLOP_PX = 140f
-
-        /** How far up three fingers have to travel before that reads as "open it". */
-        const val OPEN_DRAG_PX = 120f
-
-        /** Below this the fingers are practically on top of each other; no factor. */
-        const val MIN_SPREAD_PX = 8f
-        val IDENTITY = ImmutableAffineTransform(1f, 0f, 0f, 0f, 1f, 0f)
-    }
 }
 
-/**
- * Ray cast against a closed polygon given as flat x, y pairs: an odd number of
- * crossings to the right of the point means it is inside. The lasso is never
- * explicitly closed, and it does not need to be - the cast treats the last
- * point and the first as joined, which is what a lasso means anyway.
- */
-internal fun insidePolygon(path: List<Float>, x: Float, y: Float): Boolean {
-    val count = path.size / 2
-    if (count < 3) return false
-    var inside = false
-    var j = count - 1
-    for (i in 0 until count) {
-        val xi = path[i * 2]
-        val yi = path[i * 2 + 1]
-        val xj = path[j * 2]
-        val yj = path[j * 2 + 1]
-        if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
-            inside = !inside
-        }
-        j = i
-    }
-    return inside
-}
-
-internal fun shouldProcessEraserMove(
-    dx: Float,
-    dy: Float,
-    eraserWidth: Float,
-    force: Boolean,
-): Boolean {
-    if (force) return true
-    val minimumDistance = eraserWidth * ERASER_SAMPLE_DISTANCE_FRACTION
-    return dx * dx + dy * dy >= minimumDistance * minimumDistance
-}
-
-/**
- * Samsung's S Pen actions for a touch made with the side button held:
- * 211 down, 212 up, 213 move, 214 cancel. Returns the standard action, or null
- * for any other action.
- */
-internal fun samsungSidePenAction(actionMasked: Int): Int? = when (actionMasked) {
-    SAMSUNG_ACTION_PEN_DOWN -> MotionEvent.ACTION_DOWN
-    SAMSUNG_ACTION_PEN_UP -> MotionEvent.ACTION_UP
-    SAMSUNG_ACTION_PEN_MOVE -> MotionEvent.ACTION_MOVE
-    SAMSUNG_ACTION_PEN_CANCEL -> MotionEvent.ACTION_CANCEL
-    else -> null
-}
-
-/**
- * Whether the touch gesture in progress came in as Samsung's side-button
- * actions, which the activity turns into standard ones before Compose sees
- * them; see MainActivity.dispatchTouchEvent. Main thread only.
- */
-internal object SamsungSidePen {
-    var gesture = false
-}
-
-private const val SAMSUNG_ACTION_PEN_DOWN = 211
-private const val SAMSUNG_ACTION_PEN_UP = 212
-private const val SAMSUNG_ACTION_PEN_MOVE = 213
-private const val SAMSUNG_ACTION_PEN_CANCEL = 214
-
-/** True while the barrel button is held, or the pen is flipped to its eraser end. */
-private fun MotionEvent.isEraserGesture(): Boolean =
-    getToolType(actionIndex) == MotionEvent.TOOL_TYPE_ERASER ||
-        buttonState and
-        (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_SECONDARY) != 0
-
-/**
- * Recorded ink tiles: 24MB on a low-RAM device, 48MB as before on most, and
- * 96MB with 7GB or more, where scrolling back over a dense page should find
- * its ink still recorded.
- */
-private fun inkTileBudget(context: Context): Int {
+internal fun inkTileBudget(context: Context): Int {
     val manager = context.getSystemService(android.app.ActivityManager::class.java)
     if (manager?.isLowRamDevice == true) return 24 * 1024 * 1024
     val info = android.app.ActivityManager.MemoryInfo()
@@ -12152,7 +8034,7 @@ private fun inkTileBudget(context: Context): Int {
 }
 
 /** How far the page's blur runs at most while it scrolls, in dp. */
-private const val PAGE_BLUR_MAX_DP = 6f
+internal const val PAGE_BLUR_MAX_DP = 6f
 
 /** How long after the page's last moving frame its blur is taken away. */
-private const val PAGE_BLUR_CLEAR_MS = 80L
+internal const val PAGE_BLUR_CLEAR_MS = 80L

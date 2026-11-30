@@ -28,7 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
@@ -115,17 +115,24 @@ internal fun AgentSidebarHost() {
     }
 }
 
+/** Cached on IO so opening Ask Agent never blocks Frame 0 on PackageManager Binder IPC. */
+@Volatile private var cachedTermuxInstalled: Boolean? = null
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun AgentSidebar(appear: () -> Float) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val chat = AgentChat
-    var draft by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<String?>(null) }
     var notesRunning by remember { mutableStateOf(false) }
-    val list = rememberLazyListState()
-    val termux = remember { context.packageManager.getLaunchIntentForPackage(TERMUX_PACKAGE) != null }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val termux by androidx.compose.runtime.produceState(initialValue = cachedTermuxInstalled ?: true, context) {
+        val installed = withContext(Dispatchers.IO) {
+            runCatching { context.packageManager.getLaunchIntentForPackage(TERMUX_PACKAGE) != null }.getOrDefault(false)
+        }
+        cachedTermuxInstalled = installed
+        value = installed
+    }
     val waiting = chat.waiting
     val waitingHere = waiting != null && chat.waitingThread == chat.thread.id
     val scheme = MaterialTheme.colorScheme
@@ -161,48 +168,38 @@ private fun AgentSidebar(appear: () -> Float) {
         }
     }
 
-    fun send() {
-        val text = draft.trim()
-        if (text.isEmpty() || waiting != null || notesRunning) return
-        when (val input = parseChatInput(text)) {
-            is ChatInput.Notes -> { draft = ""; runNotes(input.line) }
+    /** Returns true when the submitted text should be cleared from the composer. */
+    fun submit(raw: String): Boolean {
+        val text = raw.trim()
+        if (text.isEmpty() || waiting != null || notesRunning) return false
+        return when (val input = parseChatInput(text)) {
+            is ChatInput.Notes -> { runNotes(input.line); true }
             is ChatInput.Slash -> when (input.name) {
-                "new" -> { draft = ""; chat.newThread(context) }
-                "close" -> { draft = ""; chat.closeThread(context) }
-                "clear" -> { draft = ""; chat.clear(context) }
-                "stop" -> { draft = ""; if (waiting != null) chat.stopWaiting(context) }
-                "sessions" -> { draft = ""; if (allowed(text)) chat.listSessions(context) else permission.launch(TERMUX_RUN_COMMAND_PERMISSION) }
+                "new" -> { chat.newThread(context); true }
+                "close" -> { chat.closeThread(context); true }
+                "clear" -> { chat.clear(context); true }
+                "stop" -> { if (waiting != null) chat.stopWaiting(context); true }
+                "sessions" -> { if (allowed(text)) chat.listSessions(context) else permission.launch(TERMUX_RUN_COMMAND_PERMISSION); true }
                 "agent" -> {
-                    draft = ""
                     val cli = AgentCli.entries.firstOrNull { it.command == input.rest.lowercase() || it.label.equals(input.rest, true) }
                     if (cli != null) chat.choose(context, cli)
                     else chat.say(context, "Which agent? " + AgentCli.entries.joinToString(", ") { it.command })
+                    true
                 }
                 "help" -> {
-                    draft = ""
                     chat.say(context, SIDEBAR_COMMANDS.entries.joinToString("\n") { "- **/${it.key}**: ${it.value.tr}" } +
                         "\n- **!line**: " + "runs the line in Debian, its output shown as it comes".tr +
                         "\n- **notesis …**: " + "a note command, run here at once without the agent".tr +
                         "\n- **/other**: " + "passed to the agent as its own command".tr)
+                    true
                 }
                 // Anything else is the agent's own command, as typed.
-                else -> if (allowed(text)) { if (chat.send(context, text)) draft = "" } else permission.launch(TERMUX_RUN_COMMAND_PERMISSION)
+                else -> if (allowed(text)) chat.send(context, text) else { permission.launch(TERMUX_RUN_COMMAND_PERMISSION); false }
             }
             is ChatInput.Shell -> if (input.line.isNotEmpty()) {
-                if (allowed(text)) { if (chat.send(context, input.line, shell = true)) draft = "" } else permission.launch(TERMUX_RUN_COMMAND_PERMISSION)
-            }
-            is ChatInput.Ask -> if (allowed(text)) { if (chat.send(context, text)) draft = "" } else permission.launch(TERMUX_RUN_COMMAND_PERMISSION)
-        }
-    }
-
-    LaunchedEffect(waiting) {
-        while (chat.waiting != null) { now = System.currentTimeMillis(); delay(1_000) }
-    }
-    // Follows what comes in - each step as it arrives - unless the owner has scrolled up to read.
-    LaunchedEffect(chat.thread.id, chat.messages.size, chat.live.size, AgentActivity.lines.size) {
-        val count = chat.messages.size + (if (waitingHere) 1 else 0)
-        if (count > 0 && (!list.canScrollForward || (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= count - 2)) {
-            list.animateScrollToItem(count - 1, Int.MAX_VALUE)
+                if (allowed(text)) chat.send(context, input.line, shell = true) else { permission.launch(TERMUX_RUN_COMMAND_PERMISSION); false }
+            } else false
+            is ChatInput.Ask -> if (allowed(text)) chat.send(context, text) else { permission.launch(TERMUX_RUN_COMMAND_PERMISSION); false }
         }
     }
 
@@ -219,12 +216,6 @@ private fun AgentSidebar(appear: () -> Float) {
             IconButton(onClick = { chat.newThread(context) }) { Icon(AppIcons.addPage, contentDescription = "New conversation") }
         },
     ) {
-    // Above the keyboard: typing, the conversation and the field stay in sight, the newest at the bottom.
-    val keyboard = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)
-    LaunchedEffect(keyboard > 0) {
-        val count = chat.messages.size + (if (waitingHere) 1 else 0)
-        if (keyboard > 0 && count > 0) list.scrollToItem(count - 1, Int.MAX_VALUE)
-    }
     Column(
         Modifier.fillMaxSize().imePadding().padding(horizontal = Ui.Space.l, vertical = Ui.Space.s),
         verticalArrangement = Arrangement.spacedBy(Ui.Space.s),
@@ -261,70 +252,124 @@ private fun AgentSidebar(appear: () -> Float) {
             }
         }
         if (picking) SessionPicker(Modifier.weight(1f).fillMaxWidth()) { chat.pick(context, it) }
-        else LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(Ui.Space.s)) {
-            if (chat.messages.isEmpty()) item {
-                Text(
-                    if (termux) "Ask in your own words: “put an outline in this note from its PDF”, “sum up today's notes”. " +
-                        "The agent runs in Termux and changes notes through Notesis, so each change shows at once and can be undone."
-                    else "The agents run in Termux. Set them up first: Agent connection → On this tablet.",
-                    style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
-                )
-            }
-            if (chat.messages.isEmpty() && termux) item {
-                Text("Type / for commands, ! to run a line in Debian, notesis … for a note command without the agent.",
-                    style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-            }
-            itemsIndexed(chat.messages) { _, message -> ChatBubble(message) }
-            if (waitingHere) item {
-                Column(verticalArrangement = Arrangement.spacedBy(Ui.Space.xs)) {
-                    // No running animation while it waits: one kept the whole screen redrawing every frame,
-                    // for as many minutes as an agent takes. The clock below moves once a second.
-                    val seconds = ((now - chat.sentAt) / 1000).coerceAtLeast(0)
-                    Text("{0} is working in Termux · {1}".tr.replace("{0}", chat.agent.label)
-                        .replace("{1}", "%d:%02d".format(seconds / 60, seconds % 60)),
-                        style = MaterialTheme.typography.labelMedium, color = scheme.primary)
-                    // What it does, as it does it: its thinking, its words, the tools it calls and what they answer.
-                    for (step in chat.live.takeLast(LIVE_SHOWN)) LiveStepRow(step)
-                    // What it has asked of the notes, through the connection, when no steps come (an older helper).
-                    if (chat.live.isEmpty()) for (line in AgentActivity.lines.drop(chat.activityFrom).takeLast(8)) {
-                        Text(AnnotatedString(line), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = scheme.onSurfaceVariant)
-                    }
-                    TextButton(onClick = { chat.stopWaiting(context) }) { Text("Stop waiting") }
-                }
-            }
-        }
-        // `/`: the commands there are, to tap rather than remember.
-        if (draft.startsWith("/") && !draft.contains(' ')) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Ui.Space.xs)) {
-                for (name in SIDEBAR_COMMANDS.keys.filter { it.startsWith(draft.drop(1).lowercase()) }) {
-                    SettingsChoiceChip(false, { draft = if (name == "agent") "/agent " else "/$name" }, "/$name")
-                }
-            }
-        }
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(Ui.Space.s)) {
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                modifier = Modifier.weight(1f).heightIn(min = Ui.Size.touch)
-                    // The return key starts a new line, as in any message box on a tablet;
-                    // Ctrl and return on a keyboard sends, as the Send button does.
-                    .onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && event.isCtrlPressed) {
-                            send(); true
-                        } else false
-                    },
-                placeholder = { Text("Ask, / for commands, ! for a shell line…") },
-                maxLines = 6,
-                enabled = termux || draft.startsWith("notesis") || draft.startsWith("/"),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-            )
-            Button(onClick = ::send, enabled = waiting == null && !notesRunning && draft.isNotBlank()) { Text("Send") }
-        }
+        else AgentMessageList(Modifier.weight(1f).fillMaxWidth(), termux = termux, waitingHere = waitingHere)
+        // Composer isolated in its own scope so keystrokes never recompose the message list.
+        AgentComposer(termux = termux, busy = waiting != null || notesRunning, onSubmit = ::submit)
         if (chat.messages.isNotEmpty() && !waitingHere) {
             Text(if (chat.thread.agentSession != null || chat.thread.carryOn) "The next request carries on this conversation." else "The next request starts afresh.",
                 style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
         }
     }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun AgentMessageList(modifier: Modifier, termux: Boolean, waitingHere: Boolean) {
+    val chat = AgentChat
+    val scheme = MaterialTheme.colorScheme
+    val list = rememberLazyListState()
+    val threadId = chat.thread.id
+    val messageCount = chat.messages.size
+    val liveCount = if (waitingHere) chat.live.size else 0
+    val activityCount = if (waitingHere) AgentActivity.lines.size else 0
+    val imeVisible = WindowInsets.isImeVisible
+
+    // Always reveal a newly appended message or streamed step cleanly; avoid Int.MAX_VALUE overflow.
+    LaunchedEffect(threadId, messageCount, liveCount, activityCount, waitingHere) {
+        val count = messageCount + (if (waitingHere) 1 else 0)
+        if (count <= 0) return@LaunchedEffect
+        val lastVisible = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        val nearBottom = !list.canScrollForward || lastVisible >= count - 2
+        if (nearBottom) {
+            // Wait one frame so newly composed tall reply bubbles have measured heights.
+            androidx.compose.runtime.withFrameNanos { }
+            list.animateScrollToItem(count - 1, 1_000_000)
+        }
+    }
+    LaunchedEffect(imeVisible) {
+        val count = messageCount + (if (waitingHere) 1 else 0)
+        if (imeVisible && count > 0) {
+            androidx.compose.runtime.withFrameNanos { }
+            list.scrollToItem(count - 1, 1_000_000)
+        }
+    }
+
+    LazyColumn(modifier, state = list, verticalArrangement = Arrangement.spacedBy(Ui.Space.s)) {
+        if (messageCount == 0) item(key = "intro") {
+            Text(
+                if (termux) "Ask in your own words: “put an outline in this note from its PDF”, “sum up today's notes”. " +
+                    "The agent runs in Termux and changes notes through Notesis, so each change shows at once and can be undone."
+                else "The agents run in Termux. Set them up first: Agent connection → On this tablet.",
+                style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+            )
+        }
+        if (messageCount == 0 && termux) item(key = "hint") {
+            Text("Type / for commands, ! to run a line in Debian, notesis … for a note command without the agent.",
+                style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
+        itemsIndexed(chat.messages, key = { index, m -> "$threadId:$index:${m.mine}:${m.failed}" }) { _, message ->
+            ChatBubble(message)
+        }
+        if (waitingHere) item(key = "waiting") {
+            AgentWaitingRow()
+        }
+    }
+}
+
+/** Isolated waiting status: owns the 1 Hz elapsed clock and reads streamed steps locally. */
+@Composable
+private fun AgentWaitingRow() {
+    val context = LocalContext.current
+    val chat = AgentChat
+    val scheme = MaterialTheme.colorScheme
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(chat.waiting) {
+        while (chat.waiting != null) { now = System.currentTimeMillis(); delay(1_000) }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(Ui.Space.xs)) {
+        val seconds = ((now - chat.sentAt) / 1000).coerceAtLeast(0)
+        Text("{0} is working in Termux · {1}".tr.replace("{0}", chat.agent.label)
+            .replace("{1}", "%d:%02d".format(seconds / 60, seconds % 60)),
+            style = MaterialTheme.typography.labelMedium, color = scheme.primary)
+        for (step in chat.live.takeLast(LIVE_SHOWN)) LiveStepRow(step)
+        if (chat.live.isEmpty()) for (line in AgentActivity.lines.drop(chat.activityFrom).takeLast(8)) {
+            Text(AnnotatedString(line), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = scheme.onSurfaceVariant)
+        }
+        TextButton(onClick = { chat.stopWaiting(context) }) { Text("Stop waiting") }
+    }
+}
+
+/** Isolated composer: owns typed draft text so typing does not recompose the sidebar or message bubbles. */
+@Composable
+private fun AgentComposer(termux: Boolean, busy: Boolean, onSubmit: (String) -> Boolean) {
+    var draft by remember { mutableStateOf("") }
+    fun send() {
+        if (onSubmit(draft)) draft = ""
+    }
+    if (draft.startsWith("/") && !draft.contains(' ')) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Ui.Space.xs)) {
+            for (name in SIDEBAR_COMMANDS.keys.filter { it.startsWith(draft.drop(1).lowercase()) }) {
+                SettingsChoiceChip(false, { draft = if (name == "agent") "/agent " else "/$name" }, "/$name")
+            }
+        }
+    }
+    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(Ui.Space.s)) {
+        OutlinedTextField(
+            value = draft,
+            onValueChange = { draft = it },
+            modifier = Modifier.weight(1f).heightIn(min = Ui.Size.touch)
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && event.isCtrlPressed) {
+                        send(); true
+                    } else false
+                },
+            placeholder = { Text("Ask, / for commands, ! for a shell line…") },
+            maxLines = 6,
+            enabled = termux || draft.startsWith("notesis") || draft.startsWith("/"),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+        )
+        Button(onClick = ::send, enabled = !busy && draft.isNotBlank()) { Text("Send") }
     }
 }
 

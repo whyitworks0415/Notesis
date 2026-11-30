@@ -58,12 +58,14 @@ import kotlin.math.roundToInt
 import android.graphics.BlurMaskFilter
 import androidx.compose.material3.Shapes
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -343,6 +345,8 @@ fun Modifier.recordBackdrop(
     source: (DrawScope.() -> Unit)? = null,
     /** True when the last recording no longer matches the page and must be redone even while paused. */
     stale: (() -> Boolean)? = null,
+    /** True while scrolling or animating, so the recorded layer is reused until motion settles. */
+    paused: (() -> Boolean)? = null,
 ): Modifier {
     val layer = backdrop.layer ?: return this
     return this
@@ -360,7 +364,8 @@ fun Modifier.recordBackdrop(
                 drawContent()
                 return@drawWithContent
             }
-            if (stale?.invoke() != true && (backdrop.paused || InteractionGovernor.observed != Interaction.IDLE)) {
+            val hold = backdrop.paused || paused?.invoke() == true || InteractionGovernor.observed != Interaction.IDLE
+            if (stale?.invoke() != true && hold && layer.size.width > 0 && layer.size.height > 0) {
                 drawContent()
                 return@drawWithContent
             }
@@ -623,43 +628,45 @@ private fun Modifier.frost(): Modifier {
  * the inside - the difference between glass with thickness and a rectangle with
  * a border drawn round it.
  */
-private fun Modifier.glassEdge(tokens: SkinTokens, shape: Shape): Modifier = drawWithContent {
-    drawContent()
-    // The edge follows whatever shape the fill uses - the panel's continuous
-    // curve, or the slider's true capsule. Stroking a different curve over the
-    // fill leaves a visible double line at every corner.
-    val edge = pathOf(shape, size, layoutDirection, this)
-    if (tokens.glows.isNotEmpty()) {
-        drawIntoCanvas { canvas ->
-            val paint = android.graphics.Paint().apply {
+private fun Modifier.glassEdge(tokens: SkinTokens, shape: Shape): Modifier = drawWithCache {
+    val glowEdge = if (tokens.glows.isNotEmpty()) pathOf(shape, size, layoutDirection, this).asAndroidPath() else null
+    val glowPaints = if (glowEdge != null) {
+        val ceiling = size.minDimension / 4f
+        tokens.glows.mapNotNull { (widthDp, colour) ->
+            val glow = widthDp.toPx().coerceAtMost(ceiling)
+            if (glow <= 0.5f) null else android.graphics.Paint().apply {
                 isAntiAlias = true
                 style = android.graphics.Paint.Style.STROKE
-            }
-            // The glows are measured for a panel. On something as thin as a
-            // slider a 16dp glow reaches past the middle from both sides and
-            // floods the whole control white, so each one is capped against the
-            // short side rather than applied blind.
-            val ceiling = size.minDimension / 4f
-            for ((widthDp, colour) in tokens.glows) {
-                val glow = widthDp.toPx().coerceAtMost(ceiling)
-                if (glow <= 0.5f) continue
-                paint.strokeWidth = glow
-                paint.color = colour.toArgb()
-                paint.maskFilter = BlurMaskFilter(glow / 2f, BlurMaskFilter.Blur.NORMAL)
-                canvas.nativeCanvas.drawPath(edge.asAndroidPath(), paint)
+                strokeWidth = glow
+                color = colour.toArgb()
+                maskFilter = BlurMaskFilter(glow / 2f, BlurMaskFilter.Blur.NORMAL)
             }
         }
-    }
+    } else emptyList()
     val width = tokens.rimWidth.toPx()
-    fun strokeEdge(brush: Brush, insetBy: Float) {
-        inset(insetBy) {
-            drawPath(pathOf(shape, size, layoutDirection, this), brush, style = Stroke(width))
+    val stroke = Stroke(width)
+    fun insetOutline(insetBy: Float): Pair<Float, androidx.compose.ui.graphics.Outline>? {
+        val iw = size.width - insetBy * 2f
+        val ih = size.height - insetBy * 2f
+        if (iw <= 0f || ih <= 0f) return null
+        return insetBy to shape.createOutline(androidx.compose.ui.geometry.Size(iw, ih), layoutDirection, this)
+    }
+    val bevelEntry = tokens.bevel?.let { brush -> insetOutline(width * 1.5f)?.let { Triple(brush, it.first, it.second) } }
+    val rimEntry = tokens.rim?.let { brush -> insetOutline(width / 2f)?.let { Triple(brush, it.first, it.second) } }
+    onDrawWithContent {
+        drawContent()
+        if (glowEdge != null && glowPaints.isNotEmpty()) {
+            drawIntoCanvas { canvas ->
+                for (paint in glowPaints) canvas.nativeCanvas.drawPath(glowEdge, paint)
+            }
+        }
+        bevelEntry?.let { (brush, insetBy, outline) ->
+            translate(insetBy, insetBy) { drawOutline(outline, brush, style = stroke) }
+        }
+        rimEntry?.let { (brush, insetBy, outline) ->
+            translate(insetBy, insetBy) { drawOutline(outline, brush, style = stroke) }
         }
     }
-    // The bevel sits one line further in than the specular, so the two read as
-    // the near and the far face of the same edge rather than as one thick line.
-    tokens.bevel?.let { strokeEdge(it, width * 1.5f) }
-    tokens.rim?.let { strokeEdge(it, width / 2f) }
 }
 
 /** A shape's outline as a path, whatever kind of outline it produces. */

@@ -75,18 +75,32 @@ internal fun InlineTextEditor(
     var windowAt by remember(target) { mutableStateOf(target.windowAt) }
     var pageScale by remember(target) { mutableStateOf(target.pageScale) }
     LaunchedEffect(target) { runCatching { focus.requestFocus() } }
-    // Kept on the page: each frame, where its corner has gone and how far the page is zoomed.
+    // Kept on the page only while the viewport is actually moving or settling:
+    // running a permanent withFrameNanos loop kept the window drawing at 120 Hz at rest.
     LaunchedEffect(target) {
-        while (true) {
-            androidx.compose.runtime.withFrameNanos { }
-            val (at, scale) = locate() ?: continue
-            if (at != windowAt) windowAt = at
-            if (scale != pageScale) pageScale = scale
+        androidx.compose.runtime.snapshotFlow { InteractionGovernor.observed != Interaction.IDLE }.collect { moving ->
+            locate()?.let { (at, scale) ->
+                if (at != windowAt) windowAt = at
+                if (scale != pageScale) pageScale = scale
+            }
+            if (!moving) return@collect
+            while (InteractionGovernor.observed != Interaction.IDLE) {
+                androidx.compose.runtime.withFrameNanos { }
+                val (at, scale) = locate() ?: continue
+                if (at != windowAt) windowAt = at
+                if (scale != pageScale) pageScale = scale
+            }
+            // One final sync once settled.
+            locate()?.let { (at, scale) ->
+                if (at != windowAt) windowAt = at
+                if (scale != pageScale) pageScale = scale
+            }
         }
     }
     // The box's text size in page units, on screen at the page's zoom.
     val fontSize = with(density) { (size * pageScale).coerceIn(4f, 400f).toSp() }
-    // A box given a width by resizing keeps it here too, the text wrapping inside.
+    // Match the box's inset padding and wrapped width so typing and placed layout align.
+    val boxInsetDp = with(density) { ((target.initial?.textInset() ?: TextBoxContent.DEFAULT_PADDING) * pageScale).coerceIn(2f, 80f).toDp() }
     val wrap = target.initial?.wrapWidth?.takeIf { it > 0f }?.let { with(density) { (it * pageScale).toDp() } }
     Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }) {
         Column(
@@ -116,7 +130,7 @@ internal fun InlineTextEditor(
                     .then(if (wrap != null) Modifier.width(wrap) else Modifier.widthIn(min = 160.dp, max = 720.dp))
                     .background(target.initial?.background?.takeIf { it != 0 }?.let { Color(it) } ?: Color.White.copy(alpha = 0.92f))
                     .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
-                    .padding(6.dp),
+                    .padding(boxInsetDp),
             )
         }
     }
@@ -186,6 +200,8 @@ internal object MarkdownLiveTransformation : VisualTransformation {
 }
 
 private val LIVE_MARK = androidx.compose.ui.graphics.Color(0x66808080)
+private val LIVE_HEADING = Regex("^(#{1,6}) ")
+private val LIVE_LIST = Regex("^\\s*([-*+]|\\d+[.)])( \\[[ xX]\\])? ")
 private val LIVE_INLINE = Regex("""\*\*(.+?)\*\*|~~(.+?)~~|`([^`]+)`|\[([^\]]+)\]\(([^)]*)\)|(?<![*\w])\*([^*\s][^*]*?)\*(?!\*)|(?<!\w)_([^_\s][^_]*?)_(?!\w)|\$\$(.+?)\$\$|(?<!\\)\$(?![\s$])((?:\\.|[^$\\])+?)(?<!\s)\$(?!\d)|==(.+?)==""")
 private val LIVE_MATH = androidx.compose.ui.graphics.Color(0xFF7B1FA2)
 
@@ -195,7 +211,8 @@ internal fun markdownLive(source: String): androidx.compose.ui.text.AnnotatedStr
         var lineStart = 0
         for (line in source.split('\n')) {
             val end = lineStart + line.length
-            val heading = Regex("^(#{1,6}) ").find(line)
+            val heading = LIVE_HEADING.find(line)
+            val listMatch = if (heading == null && !line.startsWith("> ")) LIVE_LIST.find(line) else null
             when {
                 heading != null -> {
                     val level = heading.groupValues[1].length
@@ -208,10 +225,9 @@ internal fun markdownLive(source: String): androidx.compose.ui.text.AnnotatedStr
                     addStyle(androidx.compose.ui.text.SpanStyle(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
                         color = androidx.compose.ui.graphics.Color(0xFF6B6B6B)), lineStart, end)
                 }
-                Regex("^\\s*([-*+]|\\d+[.)]) ").containsMatchIn(line) -> {
-                    val m = Regex("^\\s*([-*+]|\\d+[.)])( \\[[ xX]\\])? ").find(line)!!
+                listMatch != null -> {
                     addStyle(androidx.compose.ui.text.SpanStyle(color = androidx.compose.ui.graphics.Color(0xFF1E66D0),
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), lineStart, lineStart + m.value.length)
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), lineStart, lineStart + listMatch.value.length)
                 }
             }
             for (m in LIVE_INLINE.findAll(line)) {

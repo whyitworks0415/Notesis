@@ -159,7 +159,17 @@ const fs = require("fs"), path = require("path"), os = require("os");
 const agent = process.argv[2], home = os.homedir(), out = [];
 const clean = (s) => String(s || "").replace(/\s+/g, " ").trim().slice(0, 80);
 const textOf = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => (p && (p.text || p.input_text)) || "").join(" ") : "";
-const lines = (file, n) => { try { return fs.readFileSync(file, "utf8").split("\n").slice(0, n); } catch (e) { return []; } };
+const lines = (file, n) => {
+  try {
+    // Read only the first 64 KB instead of loading multi-megabyte session logs into memory.
+    const fd = fs.openSync(file, "r");
+    try {
+      const buf = Buffer.allocUnsafe(65536);
+      const read = fs.readSync(fd, buf, 0, buf.length, 0);
+      return buf.toString("utf8", 0, read).split("\n").slice(0, n);
+    } finally { fs.closeSync(fd); }
+  } catch (e) { return []; }
+};
 const walk = (dir, files) => {
   let list = [];
   try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return files; }
@@ -227,18 +237,26 @@ try {
   target = new URL("/events", fs.readFileSync(path.join(dir, "url"), "utf8").trim());
   token = fs.readFileSync(path.join(dir, "token"), "utf8").trim();
 } catch (e) { target = null; }
-const queue = []; let busy = false;
+const queue = []; let busy = false, timer = null;
 function send(kind, text) {
   if (!target || text == null) return;
   text = String(text);
   if (!text.trim()) return;
-  queue.push(JSON.stringify({ request: req, kind, text: text.length > 4000 ? text.slice(0, 4000) + "…" : text }));
-  pump();
+  // Coalesce consecutive lines of the same kind while a POST is in flight or batched
+  // so verbose shell/agent output does not open one TCP connection per line.
+  const prev = queue.length ? queue[queue.length - 1] : null;
+  if (prev && prev.kind === kind && (kind === "text" || kind === "output") && prev.text.length + text.length < 3800) {
+    prev.text += "\n" + text;
+  } else {
+    queue.push({ kind, text: text.length > 4000 ? text.slice(0, 4000) + "…" : text });
+  }
+  if (!busy && !timer) timer = setTimeout(() => { timer = null; pump(); }, 80);
 }
 function pump() {
   if (busy || !queue.length || !target) return;
   busy = true;
-  const body = queue.shift();
+  const item = queue.shift();
+  const body = JSON.stringify({ request: req, kind: item.kind, text: item.text });
   const r = http.request(target, { method: "POST", headers: { "Content-Type": "application/json",
     "Authorization": "Bearer " + token, "Content-Length": Buffer.byteLength(body) } },
     (res) => { res.resume(); res.on("end", () => { busy = false; pump(); }); });
@@ -274,6 +292,8 @@ lines.on("close", () => {
   if (mode === "err") return;
   if (session) process.stdout.write("NOTESIS-SESSION " + session + "\n");
   process.stdout.write(answer || last);
+  // Flush any batched events immediately on EOF before draining.
+  if (timer) { clearTimeout(timer); timer = null; pump(); }
   // What is still on its way to the sidebar goes first, but not for long.
   const end = Date.now() + 2000;
   (function wait() { if ((queue.length || busy) && Date.now() < end) setTimeout(wait, 50); })();
@@ -281,7 +301,7 @@ lines.on("close", () => {
 """.trimIndent()
 
 /** Which helpers this app writes; Debian's are brought up to it before the next request (see [AgentChat.send]). */
-internal const val HELPER_VERSION = 2
+internal const val HELPER_VERSION = 3
 
 /**
  * Writes the helpers into Debian's ~/.notesis. The setup script runs it, and
@@ -530,17 +550,34 @@ internal object AgentChat {
         ChatMessage(it.optBoolean("mine"), it.optString("text"), it.optString("agent"), it.optBoolean("failed"), steps)
     }
 
+    private val saveExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "notesis-agent-save").apply { isDaemon = true }
+    }
+
+    private data class SavedThread(
+        val id: Long, val agent: String, val title: String, val session: String,
+        val carryOn: Boolean, val messages: List<ChatMessage>,
+    )
+
     private fun save(context: Context) {
-        val list = JSONArray(threads.takeLast(MAX_THREADS).map { t ->
-            JSONObject().put("id", t.id).put("agent", t.agent.name).put("title", t.title).put("session", t.agentSession ?: "")
-                .put("carryOn", t.carryOn)
-                .put("messages", JSONArray(t.messages.takeLast(KEEP_MESSAGES).map {
-                    JSONObject().put("mine", it.mine).put("text", it.text.take(MAX_SAVED_TEXT)).put("agent", it.agent).put("failed", it.failed)
-                        .put("steps", JSONArray(it.steps.takeLast(KEEP_STEPS).map { s -> JSONObject().put("k", s.kind).put("t", s.text.take(600)) }))
-                }))
-        })
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("threads", list.toString()).putInt("current", current).remove("messages").apply()
+        val app = context.applicationContext
+        val currentIdx = current
+        // Snapshot immutable references cheaply on the UI thread, then serialize JSON off-thread.
+        val snapshot = threads.takeLast(MAX_THREADS).map { t ->
+            SavedThread(t.id, t.agent.name, t.title, t.agentSession ?: "", t.carryOn, t.messages.takeLast(KEEP_MESSAGES))
+        }
+        saveExecutor.execute {
+            val list = JSONArray(snapshot.map { t ->
+                JSONObject().put("id", t.id).put("agent", t.agent).put("title", t.title).put("session", t.session)
+                    .put("carryOn", t.carryOn)
+                    .put("messages", JSONArray(t.messages.map {
+                        JSONObject().put("mine", it.mine).put("text", it.text.take(MAX_SAVED_TEXT)).put("agent", it.agent).put("failed", it.failed)
+                            .put("steps", JSONArray(it.steps.takeLast(KEEP_STEPS).map { s -> JSONObject().put("k", s.kind).put("t", s.text.take(600)) }))
+                    }))
+            })
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString("threads", list.toString()).putInt("current", currentIdx).remove("messages").apply()
+        }
     }
 
     /** The first words of a request, as a tab's name. */

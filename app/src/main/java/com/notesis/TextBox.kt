@@ -262,51 +262,198 @@ private fun layoutOf(content: TextBoxContent, styled: CharSequence, paint: TextP
         .setJustificationMode(if (content.align == TextBoxContent.ALIGN_JUSTIFY) Layout.JUSTIFICATION_MODE_INTER_WORD else Layout.JUSTIFICATION_MODE_NONE)
         .build()
 
-/** Background, border, then text, into a box [width] x [height] at [scale]; the canvas origin is the box's corner. */
-internal fun drawTextBox(canvas: Canvas, content: TextBoxContent, layout: StaticLayout, width: Float, height: Float, scale: Float) {
+private val textBoxFillPaint = ThreadLocal.withInitial { Paint(Paint.ANTI_ALIAS_FLAG) }
+private val textBoxStrokePaint = ThreadLocal.withInitial {
+    Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+}
+
+/**
+ * Single source of truth for laying out, measuring and drawing a text box.
+ * Both bitmap rendering ([renderTextBox], [previewTextBox]), page sizing
+ * ([textBoxPageSize], [textBoxHeight]) and live vector rendering on the canvas
+ * ([drawTextBox]) read these exact metrics so screen layout and box bounds
+ * can never disagree or clip glyphs, lists, quotes, tables or LaTeX.
+ */
+internal data class TextBoxMetrics(
+    val layout: StaticLayout,
+    /** Outer box dimensions in layout pixels (at [scale] px per page unit). */
+    val boxWidthPx: Int,
+    val boxHeightPx: Int,
+    /** Where the StaticLayout origin is translated inside the outer box, in layout pixels. */
+    val textOffsetX: Float,
+    val textOffsetY: Float,
+    val scale: Float,
+) {
+    val pageWidth: Float get() = boxWidthPx / scale
+    val pageHeight: Float get() = boxHeightPx / scale
+}
+
+/** Background, border, then text, using the unified [metrics]; canvas origin is the box's corner. */
+internal fun drawTextBox(canvas: Canvas, content: TextBoxContent, metrics: TextBoxMetrics) {
+    val scale = metrics.scale
+    val width = metrics.boxWidthPx.toFloat()
+    val height = metrics.boxHeightPx.toFloat()
     val r = content.corner * scale
     if (content.background != 0) {
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = content.background }
+        val fill = textBoxFillPaint.get()!!.apply { color = content.background }
         canvas.drawRoundRect(0f, 0f, width, height, r, r, fill)
     }
     if (content.border != 0) {
         val w = content.borderWidth.coerceIn(TextBoxContent.BORDER_RANGE) * scale
-        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = content.border; style = Paint.Style.STROKE; strokeWidth = w }
+        val line = textBoxStrokePaint.get()!!.apply { color = content.border; strokeWidth = w }
         canvas.drawRoundRect(w / 2, w / 2, width - w / 2, height - w / 2, maxOf(0f, r - w / 2), maxOf(0f, r - w / 2), line)
     }
-    val inset = content.textInset() * scale
     canvas.save()
-    canvas.translate(inset, inset)
-    layout.draw(canvas)
+    canvas.translate(metrics.textOffsetX, metrics.textOffsetY)
+    metrics.layout.draw(canvas)
     canvas.restore()
+}
+
+/** Background, border, then text, into a box [width] x [height] at [scale]; the canvas origin is the box's corner. */
+internal fun drawTextBox(canvas: Canvas, content: TextBoxContent, layout: StaticLayout, width: Float, height: Float, scale: Float) {
+    val inset = content.textInset() * scale
+    drawTextBox(canvas, content, TextBoxMetrics(layout, kotlin.math.ceil(width).toInt().coerceAtLeast(1),
+        kotlin.math.ceil(height).toInt().coerceAtLeast(1), inset, inset, scale))
 }
 
 /** How far the text sits in from the box's edge, in page units: the padding, and a border inside it. */
 internal fun TextBoxContent.textInset(): Float =
     padding + if (border != 0) borderWidth.coerceIn(TextBoxContent.BORDER_RANGE) else 0f
 
-private class TextBoxSize(val layout: StaticLayout, val width: Int, val height: Int)
+/**
+ * Unconstrained width of [styled] including LeadingMarginSpan / QuoteSpan
+ * margins that [Layout.getDesiredWidth] ignores, plus slant overhang so
+ * italic letters and indented lists/quotes/code blocks never clip.
+ */
+private fun desiredSpannedWidth(styled: CharSequence, paint: TextPaint, content: TextBoxContent): Pair<Int, Int> {
+    val spanned = styled as? Spanned
+    var maxLine = 0f
+    var maxUnbreakable = 0f
+    var start = 0
+    while (start <= styled.length) {
+        val end = styled.indexOf('\n', start).let { if (it < 0) styled.length else it }
+        var lineWidth = if (end > start) Layout.getDesiredWidth(styled, start, end, paint) else 0f
+        if (spanned != null && end > start) {
+            var leading = 0
+            for (span in spanned.getSpans(start, end, android.text.style.LeadingMarginSpan::class.java)) {
+                leading += maxOf(span.getLeadingMargin(true), span.getLeadingMargin(false))
+            }
+            lineWidth += leading
+            for (span in spanned.getSpans(start, end, android.text.style.ReplacementSpan::class.java)) {
+                val s = spanned.getSpanStart(span)
+                val e = spanned.getSpanEnd(span)
+                val w = span.getSize(paint, styled, s, e, null).toFloat()
+                if (w > maxUnbreakable) maxUnbreakable = w
+            }
+        }
+        if (lineWidth > maxLine) maxLine = lineWidth
+        start = end + 1
+    }
+    val hasItalic = content.italic || (spanned != null && spanned.getSpans(0, styled.length, StyleSpan::class.java)
+        .any { it.style == Typeface.ITALIC || it.style == Typeface.BOLD_ITALIC })
+    val italicPad = if (hasItalic) kotlin.math.ceil(paint.textSize * 0.14f) else 0f
+    val cap = maxOf(1600, kotlin.math.ceil(maxUnbreakable + italicPad).toInt()).coerceAtMost(4096)
+    val desired = kotlin.math.ceil(maxLine + italicPad).toInt().coerceIn(1, cap)
+    return desired to cap
+}
 
-private fun textBoxSize(content: TextBoxContent, scale: Float): TextBoxSize {
-    val pad = (content.textInset() * scale).toInt()
-    val maxWidth = 1600
+/**
+ * Measures and lays out [content] at [scale] pixels per page unit. Inspects
+ * every line's actual horizontal and vertical bounds (including negative line
+ * origins, wide ReplacementSpans, top/bottom padding and tight line spacing)
+ * so no rendered pixel ever falls outside the box.
+ */
+internal fun measureTextBox(content: TextBoxContent, scale: Float = TEXT_BOX_SCALE): TextBoxMetrics {
+    val padPx = kotlin.math.ceil(content.textInset() * scale).toInt()
     val (styled, paint) = prepared(content, scale)
-    val wrap = if (content.wrapWidth > 0f) ((content.wrapWidth * scale).toInt() - pad * 2).coerceIn(16, 4096) else null
-    val desired = wrap ?: kotlin.math.ceil(Layout.getDesiredWidth(styled, paint)).toInt().coerceIn(1, maxWidth)
-    val layout = layoutOf(content, styled, paint, desired)
-    return TextBoxSize(layout, maxOf(desired + pad * 2, (content.minSize * scale).toInt()),
-        maxOf(layout.height + pad * 2, (content.minSize * scale).toInt()))
+    val wrap = if (content.wrapWidth > 0f) {
+        (kotlin.math.ceil(content.wrapWidth * scale).toInt() - padPx * 2).coerceIn(16, 4096)
+    } else null
+    val (unconstrained, cap) = if (wrap == null) desiredSpannedWidth(styled, paint, content) else 0 to 4096
+    var layoutWidth = wrap ?: unconstrained
+    var layout = layoutOf(content, styled, paint, layoutWidth)
+
+    fun lineExtents(l: StaticLayout): FloatArray {
+        var minL = 0f
+        var maxR = 0f
+        var minT = l.topPadding.toFloat().coerceAtMost(0f)
+        var maxB = l.height.toFloat()
+        for (i in 0 until l.lineCount) {
+            val left = l.getLineLeft(i)
+            val right = maxOf(l.getLineRight(i), left + l.getLineWidth(i), l.getLineMax(i))
+            if (left < minL) minL = left
+            if (right > maxR) maxR = right
+            val top = l.getLineTop(i).toFloat()
+            val bottom = l.getLineBottom(i).toFloat()
+            if (top < minT) minT = top
+            if (bottom > maxB) maxB = bottom
+        }
+        // Account for descenders on the last line when lineSpacing < 1.0 or font metrics exceed lineBottom.
+        val fm = paint.fontMetrics
+        if (l.lineCount > 0) {
+            val lastBaseline = l.getLineBaseline(l.lineCount - 1).toFloat()
+            val realBottom = lastBaseline + maxOf(fm.bottom, fm.descent)
+            if (realBottom > maxB) maxB = realBottom
+            val firstBaseline = l.getLineBaseline(0).toFloat()
+            val realTop = firstBaseline + minOf(fm.top, fm.ascent)
+            if (realTop < minT) minT = realTop
+        }
+        maxB += l.bottomPadding.coerceAtLeast(0)
+        return floatArrayOf(minL, maxR, minT, maxB)
+    }
+
+    var ext = lineExtents(layout)
+    // If any line (e.g. a wide table, formula, or indented block) exceeded layoutWidth,
+    // widen unconstrained boxes (and re-align center/right text) so nothing clips.
+    val neededWidth = kotlin.math.ceil(ext[1] - minOf(0f, ext[0])).toInt()
+    if (neededWidth > layoutWidth) {
+        val widened = neededWidth.coerceAtMost(4096)
+        if (widened > layoutWidth && (wrap == null || widened <= 4096)) {
+            if (wrap == null || content.align != TextBoxContent.ALIGN_START) {
+                layoutWidth = widened
+                layout = layoutOf(content, styled, paint, layoutWidth)
+                ext = lineExtents(layout)
+            }
+        }
+    }
+
+    val leftOverflow = maxOf(0f, -ext[0])
+    val topOverflow = maxOf(0f, -ext[2])
+    val hasItalic = content.italic || ((styled as? Spanned)?.getSpans(0, styled.length, StyleSpan::class.java)
+        ?.any { it.style == Typeface.ITALIC || it.style == Typeface.BOLD_ITALIC } == true)
+    val rightSafety = if (hasItalic) paint.textSize * 0.12f else 0f
+    val contentWidth = kotlin.math.ceil(maxOf(layoutWidth.toFloat(), ext[1] + rightSafety) + leftOverflow).toInt().coerceAtLeast(1)
+    val contentHeight = kotlin.math.ceil(ext[3] + topOverflow).toInt().coerceAtLeast(1)
+    val minPx = kotlin.math.ceil(content.minSize * scale).toInt()
+    val boxWidthPx = maxOf(contentWidth + padPx * 2, minPx).coerceAtLeast(1)
+    val boxHeightPx = maxOf(contentHeight + padPx * 2, minPx).coerceAtLeast(1)
+    return TextBoxMetrics(
+        layout = layout,
+        boxWidthPx = boxWidthPx,
+        boxHeightPx = boxHeightPx,
+        textOffsetX = padPx + leftOverflow,
+        textOffsetY = padPx + topOverflow,
+        scale = scale,
+    )
+}
+
+/** Exact (width, height) of [content] on the page, in page units. */
+internal fun textBoxPageSize(content: TextBoxContent): Pair<Float, Float> {
+    val m = measureTextBox(content, TEXT_BOX_SCALE)
+    return m.pageWidth to m.pageHeight
 }
 
 /** How tall [content] stands on the page, in page units, without drawing it. */
-internal fun textBoxHeight(content: TextBoxContent): Float = textBoxSize(content, 2f).height / 2f
+internal fun textBoxHeight(content: TextBoxContent): Float = measureTextBox(content, TEXT_BOX_SCALE).pageHeight
+
+/** Text boxes are drawn and measured at this many pixels per page unit. */
+internal const val TEXT_BOX_SCALE = 2f
 
 internal fun renderTextBox(content: TextBoxContent): Bitmap {
-    val scale = 2f
-    val size = textBoxSize(content, scale)
-    require(size.layout.height <= 8192) { "The text is too long. Split it into more boxes." }
-    return Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888).also {
-        drawTextBox(Canvas(it), content, size.layout, size.width.toFloat(), size.height.toFloat(), scale)
+    val metrics = measureTextBox(content, TEXT_BOX_SCALE)
+    require(metrics.boxHeightPx <= 8192) { "The text is too long. Split it into more boxes." }
+    return Bitmap.createBitmap(metrics.boxWidthPx, metrics.boxHeightPx, Bitmap.Config.ARGB_8888).also {
+        drawTextBox(Canvas(it), content, metrics)
     }
 }
 
@@ -372,12 +519,16 @@ private fun EditText.wrapSelection(before: String, after: String) {
     setSelection(start + before.length, end + before.length)
 }
 
-/** The box drawn small for the dialog, at most [maxHeight] pixels tall so a long text cannot take the memory. */
+/** The box drawn small for the dialog, using the exact same layout metrics scaled down to fit [maxHeight]. */
 internal fun previewTextBox(content: TextBoxContent, maxHeight: Int = 1200): Bitmap {
-    val size = textBoxSize(content, 1f)
-    val height = size.height.coerceIn(1, maxHeight)
-    return Bitmap.createBitmap(size.width.coerceAtLeast(1), height, Bitmap.Config.ARGB_8888).also {
-        drawTextBox(Canvas(it), content, size.layout, size.width.toFloat(), size.height.toFloat(), 1f)
+    val metrics = measureTextBox(content, TEXT_BOX_SCALE)
+    val previewScale = 1f / TEXT_BOX_SCALE
+    val width = kotlin.math.ceil(metrics.boxWidthPx * previewScale).toInt().coerceAtLeast(1)
+    val height = kotlin.math.ceil(metrics.boxHeightPx * previewScale).toInt().coerceIn(1, maxHeight)
+    return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+        val canvas = Canvas(it)
+        canvas.scale(previewScale, previewScale)
+        drawTextBox(canvas, content, metrics)
     }
 }
 

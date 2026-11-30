@@ -20,3 +20,7 @@ tools/document-viewer/test-output/
 
 # CMake generates machine-local native build metadata here.
 .cxx/
+
+# Python bytecode caches (e.g. tools/performance-lab/__pycache__/).
+__pycache__/
+*.py[cod]

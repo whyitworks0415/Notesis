@@ -119,6 +119,14 @@ class PenPanelAndChromeTest {
         assertEquals(UiScale.DEFAULT, clampUiScale(Float.NaN), 0f)
     }
 
+    @Test fun `100 percent is the old 80 percent, and an old choice keeps its look`() {
+        assertEquals(0.8f, UiScale.DEFAULT * UiScale.BASE, 0.0001f)
+        assertEquals(1f, uiScaleFromOld(0.8f), 0.0001f)
+        assertEquals(1.25f, uiScaleFromOld(1f), 0.0001f)
+        assertEquals(UiScale.MAX, uiScaleFromOld(1.5f), 0.0001f)
+        assertEquals(UiScale.MIN, uiScaleFromOld(0.5f), 0.0001f)
+    }
+
     @Test fun `a capture goes to the AI site last used, known by its host`() {
         val sites = listOf("ChatGPT" to "https://chatgpt.com/", "Claude" to "https://claude.ai/new")
         assertTrue(isAiAddress("https://claude.ai/chat/123", sites))

@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Notesis PC Client — Live Tablet Co-Editing</title>
+  <style>
+    :root {
+      --bg: #111318; --panel: #191d25; --panel2: #222733; --border: #2f3646;
+      --text: #eef1f7; --muted: #98a2b3; --accent: #4c8dff; --ok: #2ecc71; --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
+    header { display: flex; gap: 10px; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    header input, header select { background: var(--panel2); border: 1px solid var(--border); color: var(--text); padding: 6px 10px; border-radius: 8px; font-size: 13px; }
+    header button, .btn { background: var(--accent); color: #fff; border: none; padding: 7px 12px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; }
+    .btn.secondary { background: var(--panel2); border: 1px solid var(--border); color: var(--text); }
+    .pill { padding: 4px 10px; border-radius: 999px; font-size: 12px; background: var(--panel2); border: 1px solid var(--border); }
+    .pill.online { border-color: var(--ok); color: var(--ok); }
+    .main { flex: 1; display: grid; grid-template-columns: 1fr 420px; min-height: 0; }
+    .canvas-wrap { position: relative; background: #1e222b; overflow: auto; padding: 24px; display: flex; justify-content: center; align-items: flex-start; }
+    canvas#board { background: #ffffff; border-radius: 8px; box-shadow: 0 12px 36px rgba(0,0,0,.45); cursor: crosshair; }
+    .side { background: var(--panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+    .tabs { display: flex; border-bottom: 1px solid var(--border); }
+    .tab { flex: 1; text-align: center; padding: 10px 6px; cursor: pointer; font-size: 13px; color: var(--muted); border-bottom: 2px solid transparent; }
+    .tab.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+    .pane { flex: 1; overflow: auto; padding: 14px; display: none; flex-direction: column; gap: 10px; }
+    .pane.active { display: flex; }
+    textarea, pre.code-preview { width: 100%; background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; }
+    textarea { min-height: 180px; resize: vertical; }
+    table.grid { width: 100%; border-collapse: collapse; }
+    table.grid td { border: 1px solid var(--border); padding: 0; }
+    table.grid input { width: 100%; background: transparent; border: none; color: var(--text); padding: 7px 8px; font-size: 13px; }
+    table.grid tr:first-child { background: var(--panel2); font-weight: 700; }
+    .kw { color: #c792ea; font-weight: 600; } .str { color: #c3e88d; } .num { color: #f78c6c; } .cmt { color: #676e95; font-style: italic; }
+    .card { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 10px; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .muted { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Notesis PC</strong>
+    <input id="endpoint" value="ws://127.0.0.1:47830" size="22" title="LAN Tablet or Relay WebSocket URL" />
+    <input id="room" value="demo-note" size="12" placeholder="Room ID" />
+    <input id="passphrase" type="password" value="notesis-pair" size="12" placeholder="Pairing Key" />
+    <input id="name" value="PC Keyboard" size="11" placeholder="Display name" />
+    <button id="connectBtn">Connect (E2EE)</button>
+    <span id="statusPill" class="pill">Offline (CRDT queue)</span>
+    <span id="followPill" class="pill" style="display:none">Following</span>
+    <div id="peers" class="row" style="margin-left:auto"></div>
+  </header>
+
+  <div class="main">
+    <div class="canvas-wrap">
+      <canvas id="board" width="930" height="1315"></canvas>
+    </div>
+    <aside class="side">
+      <div class="tabs">
+        <div class="tab active" data-tab="text">Text</div>
+        <div class="tab" data-tab="table">Table</div>
+        <div class="tab" data-tab="code">Code</div>
+        <div class="tab" data-tab="comments">Comments</div>
+      </div>
+
+      <section class="pane active" id="pane-text">
+        <div class="row">
+          <button class="btn" id="addTextBtn">+ New Text Box</button>
+          <span class="muted" id="textMeta">Select or add a text box</span>
+        </div>
+        <textarea id="textEditor" placeholder="Type Markdown or LaTeX ($x^2$) — synced live with tablet handwriting..."></textarea>
+        <div class="row">
+          <label class="muted">Size <input id="textSize" type="number" value="28" min="10" max="120" style="width:64px" /></label>
+          <button class="btn secondary" id="saveTextBtn">Apply &amp; Sync</button>
+        </div>
+      </section>
+
+      <section class="pane" id="pane-table">
+        <div class="row">
+          <button class="btn" id="addTableBtn">+ New Table</button>
+          <button class="btn secondary" id="addRowBtn">+ Row</button>
+          <button class="btn secondary" id="addColBtn">+ Col</button>
+        </div>
+        <div style="overflow:auto"><table class="grid" id="tableGrid"></table></div>
+        <p class="muted">Every cell syncs as an independent CRDT register so multiple people can edit cells simultaneously.</p>
+      </section>
+
+      <section class="pane" id="pane-code">
+        <div class="row">
+          <select id="codeLang">
+            <option value="kotlin">Kotlin</option><option value="python">Python</option>
+            <option value="typescript">TypeScript</option><option value="sql">SQL</option>
+            <option value="rust">Rust</option><option value="json">JSON</option>
+          </select>
+          <button class="btn" id="addCodeBtn">+ New Code Block</button>
+          <button class="btn secondary" id="saveCodeBtn">Sync Code</button>
+        </div>
+        <textarea id="codeEditor" spellcheck="false">fun greet(name: String): String {
+    // Synced live between PC and Tablet
+    return "Hello, $name"
+}</textarea>
+        <pre class="code-preview" id="codePreview"></pre>
+      </section>
+
+      <section class="pane" id="pane-comments">
+        <div class="row">
+          <input id="commentInput" style="flex:1" placeholder="Write comment with @mention..." />
+          <button class="btn" id="sendCommentBtn">Post</button>
+        </div>
+        <div id="commentList" style="display:flex;flex-direction:column;gap:8px"></div>
+      </section>
+    </aside>
+  </div>
+
+  <script type="module">
+    import { CrdtNoteDocument } from '/crdt.mjs';
+
+    const actorId = 'pc-' + Math.random().toString(36).slice(2, 10);
+    let doc = new CrdtNoteDocument('demo-note', actorId);
+    let ws = null;
+    let roomKey = null;
+    let seq = 1;
+    let selectedTextId = null;
+    let selectedTableId = null;
+    let selectedCodeId = null;
+    let tableRows = 3, tableCols = 3;
+    const peers = new Map();
+    const comments = [];
+
+    const board = document.getElementById('board');
+    const ctx = board.getContext('2d');
+
+    async function deriveWebKey(roomId, passphrase) {
+      const raw = new TextEncoder().encode(`notesis-room-v1:${roomId}:${passphrase}`);
+      const hash = await crypto.subtle.digest('SHA-256', raw);
+      return crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    }
+
+    function toB64(u8) { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); }
+    function fromB64(s) { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+
+    async function sendEncrypted(type, payload, ephemeral = false) {
+      if (!ws || ws.readyState !== 1 || !roomKey) return;
+      const room = document.getElementById('room').value.trim();
+      const mySeq = seq++;
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const aad = new TextEncoder().encode(`notesis-v1|${room}|${actorId}|${mySeq}`);
+      const pt = new TextEncoder().encode(JSON.stringify({ type, ts: Date.now(), payload }));
+      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, roomKey, pt));
+      ws.send(JSON.stringify({ v: 1, room, sender: actorId, seq: mySeq, ephemeral, iv: toB64(iv), ct: toB64(ct) }));
+    }
+
+    async function handleIncoming(raw) {
+      try {
+        const env = JSON.parse(raw);
+        if (!roomKey || env.sender === actorId) return;
+        const aad = new TextEncoder().encode(`notesis-v1|${env.room}|${env.sender}|${env.seq}`);
+        const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(env.iv), additionalData: aad }, roomKey, fromB64(env.ct));
+        const msg = JSON.parse(new TextDecoder().decode(pt));
+        if (msg.type === 'op' && msg.payload) {
+          doc.applyOp(msg.payload);
+          syncEditorsFromDoc();
+          renderBoard();
+        } else if (msg.type === 'presence' && msg.payload) {
+          peers.set(env.sender, msg.payload);
+          renderPeers();
+          renderBoard();
+        } else if (msg.type === 'comment' && msg.payload) {
+          comments.push(msg.payload);
+          renderComments();
+        }
+      } catch (e) {
+        console.warn('Ignored unreadable envelope', e);
+      }
+    }
+
+    function highlightCode(src) {
+      const esc = src.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return esc
+        .replace(/(\/\/[^\n]*|#[^\n]*)/g, '<span class="cmt">$1</span>')
+        .replace(/("(?:\\.|[^"])*"|'(?:\\.|[^'])*')/g, '<span class="str">$1</span>')
+        .replace(/\b(fun|val|var|class|return|if|else|for|while|def|import|from|const|let|async|await|fn|struct|SELECT|FROM|WHERE)\b/g, '<span class="kw">$1</span>')
+        .replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="num">$1</span>');
+    }
+
+    function renderBoard() {
+      ctx.clearRect(0, 0, board.width, board.height);
+      // Faint dot grid
+      ctx.fillStyle = '#e5e7eb';
+      for (let x = 24; x < board.width; x += 24) for (let y = 24; y < board.height; y += 24) ctx.fillRect(x, y, 1.5, 1.5);
+
+      for (const obj of doc.liveObjects()) {
+        const { x, y, width, height } = obj.transform;
+        if (obj.type === 'stroke' && Array.isArray(obj.fields.points)) {
+          ctx.save();
+          ctx.strokeStyle = obj.fields.color || '#111827';
+          ctx.lineWidth = obj.fields.strokeWidth || 2.5;
+          ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+          ctx.beginPath();
+          obj.fields.points.forEach((pt, idx) => idx === 0 ? ctx.moveTo(pt[0], pt[1]) : ctx.lineTo(pt[0], pt[1]));
+          ctx.stroke();
+          ctx.restore();
+        } else if (obj.type === 'text') {
+          ctx.save();
+          ctx.fillStyle = obj.fields.background || 'rgba(255,253,231,0.9)';
+          ctx.strokeStyle = '#94a3b8';
+          ctx.fillRect(x, y, width, height);
+          ctx.strokeRect(x, y, width, height);
+          ctx.fillStyle = '#0f172a';
+          ctx.font = `${Math.max(12, Math.min(48, (obj.fields.size || 24) * 0.7))}px system-ui`;
+          const lines = String(obj.fields.text || '').split('\n');
+          lines.forEach((ln, i) => ctx.fillText(ln, x + 10, y + 26 + i * 24));
+          ctx.restore();
+        } else if (obj.type === 'table') {
+          const rows = obj.fields.rows || 3, cols = obj.fields.cols || 3;
+          const cw = width / cols, ch = height / rows;
+          ctx.save();
+          ctx.strokeStyle = '#64748b';
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillRect(x, y, width, height);
+          ctx.fillStyle = '#e2e8f0';
+          ctx.fillRect(x, y, width, ch);
+          ctx.font = '13px system-ui'; ctx.fillStyle = '#0f172a';
+          for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+            ctx.strokeRect(x + c * cw, y + r * ch, cw, ch);
+            ctx.fillText(obj.cells[`${r},${c}`] || '', x + c * cw + 6, y + r * ch + ch * 0.62);
+          }
+          ctx.restore();
+        } else if (obj.type === 'code') {
+          ctx.save();
+          ctx.fillStyle = '#1e1e2e'; ctx.fillRect(x, y, width, height);
+          ctx.fillStyle = '#89b4fa'; ctx.font = 'bold 11px monospace';
+          ctx.fillText(String(obj.fields.language || 'code').toUpperCase(), x + 10, y + 18);
+          ctx.fillStyle = '#cdd6f4'; ctx.font = '12px monospace';
+          String(obj.fields.code || '').split('\n').forEach((ln, i) => ctx.fillText(ln, x + 10, y + 36 + i * 17));
+          ctx.restore();
+        }
+      }
+
+      // Remote cursors & agent regions
+      for (const p of peers.values()) {
+        if (typeof p.x === 'number' && typeof p.y === 'number') {
+          ctx.save();
+          ctx.fillStyle = p.color || '#2563eb';
+          ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, Math.PI * 2); ctx.fill();
+          ctx.font = 'bold 11px system-ui';
+          ctx.fillText((p.isAgent ? '[AI] ' : '') + (p.name || 'Peer'), p.x + 8, p.y - 6);
+          ctx.restore();
+        }
+      }
+    }
+
+    function renderPeers() {
+      const el = document.getElementById('peers');
+      el.innerHTML = '';
+      for (const [id, p] of peers.entries()) {
+        const span = document.createElement('span');
+        span.className = 'pill';
+        span.style.borderColor = p.color || '#4c8dff';
+        span.textContent = (p.isAgent ? 'AI: ' : '') + (p.name || id.slice(0, 6));
+        el.appendChild(span);
+      }
+    }
+
+    function renderTableEditor() {
+      const grid = document.getElementById('tableGrid');
+      const obj = selectedTableId ? doc.objects.get(selectedTableId) : null;
+      const rows = obj ? (obj.fields.rows || tableRows) : tableRows;
+      const cols = obj ? (obj.fields.cols || tableCols) : tableCols;
+      grid.innerHTML = '';
+      for (let r = 0; r < rows; r++) {
+        const tr = document.createElement('tr');
+        for (let c = 0; c < cols; c++) {
+          const td = document.createElement('td');
+          const inp = document.createElement('input');
+          inp.value = obj ? (obj.cells[`${r},${c}`] || '') : '';
+          inp.placeholder = r === 0 ? `Header ${c + 1}` : '';
+          inp.addEventListener('change', () => {
+            if (!selectedTableId) document.getElementById('addTableBtn').click();
+            const op = doc.createOp('table_cell', selectedTableId, 'page-1', { row: r, col: c, value: inp.value }, 'table');
+            sendEncrypted('op', op);
+            renderBoard();
+          });
+          td.appendChild(inp); tr.appendChild(td);
+        }
+        grid.appendChild(tr);
+      }
+    }
+
+    function renderComments() {
+      const list = document.getElementById('commentList');
+      list.innerHTML = '';
+      for (const c of comments) {
+        const div = document.createElement('div');
+        div.className = 'card';
+        div.innerHTML = `<div><strong>${c.author}</strong> <span class="muted">${new Date(c.ts).toLocaleTimeString()}</span></div><div>${c.text}</div>`;
+        list.appendChild(div);
+      }
+    }
+
+    function syncEditorsFromDoc() {
+      if (selectedTextId && doc.objects.has(selectedTextId)) {
+        document.getElementById('textEditor').value = doc.objects.get(selectedTextId).fields.text || '';
+      }
+      renderTableEditor();
+    }
+
+    document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach((x) => x.classList.remove('active'));
+      document.querySelectorAll('.pane').forEach((x) => x.classList.remove('active'));
+      t.classList.add('active');
+      document.getElementById('pane-' + t.dataset.tab).classList.add('active');
+    }));
+
+    document.getElementById('addTextBtn').onclick = () => {
+      selectedTextId = 'txt-' + crypto.randomUUID().slice(0, 8);
+      const text = document.getElementById('textEditor').value || 'New note text';
+      const size = Number(document.getElementById('textSize').value) || 28;
+      const op = doc.createOp('add', selectedTextId, 'page-1', { text, size, x: 80, y: 80 + doc.liveObjects().length * 50, width: 380, height: 140 }, 'text');
+      document.getElementById('textMeta').textContent = `Editing ${selectedTextId}`;
+      sendEncrypted('op', op); renderBoard();
+    };
+    document.getElementById('saveTextBtn').onclick = () => {
+      if (!selectedTextId) return document.getElementById('addTextBtn').click();
+      const op = doc.createOp('update', selectedTextId, 'page-1', { text: document.getElementById('textEditor').value, size: Number(document.getElementById('textSize').value) || 28 }, 'text');
+      sendEncrypted('op', op); renderBoard();
+    };
+    document.getElementById('addTableBtn').onclick = () => {
+      selectedTableId = 'tbl-' + crypto.randomUUID().slice(0, 8);
+      const op = doc.createOp('add', selectedTableId, 'page-1', { rows: tableRows, cols: tableCols, x: 80, y: 280, width: 460, height: 160, cells: { '0,0': 'Item', '0,1': 'Owner', '0,2': 'Status' } }, 'table');
+      sendEncrypted('op', op); renderTableEditor(); renderBoard();
+    };
+    document.getElementById('addRowBtn').onclick = () => {
+      tableRows++;
+      if (selectedTableId) sendEncrypted('op', doc.createOp('update', selectedTableId, 'page-1', { rows: tableRows }, 'table'));
+      renderTableEditor(); renderBoard();
+    };
+    document.getElementById('addColBtn').onclick = () => {
+      tableCols++;
+      if (selectedTableId) sendEncrypted('op', doc.createOp('update', selectedTableId, 'page-1', { cols: tableCols }, 'table'));
+      renderTableEditor(); renderBoard();
+    };
+    const updateCodePreview = () => { document.getElementById('codePreview').innerHTML = highlightCode(document.getElementById('codeEditor').value); };
+    document.getElementById('codeEditor').addEventListener('input', updateCodePreview);
+    updateCodePreview();
+    document.getElementById('addCodeBtn').onclick = () => {
+      selectedCodeId = 'code-' + crypto.randomUUID().slice(0, 8);
+      const op = doc.createOp('add', selectedCodeId, 'page-1', {
+        language: document.getElementById('codeLang').value,
+        code: document.getElementById('codeEditor').value,
+        x: 80, y: 480, width: 520, height: 210,
+      }, 'code');
+      sendEncrypted('op', op); renderBoard();
+    };
+    document.getElementById('saveCodeBtn').onclick = () => {
+      if (!selectedCodeId) return document.getElementById('addCodeBtn').click();
+      const op = doc.createOp('update', selectedCodeId, 'page-1', {
+        language: document.getElementById('codeLang').value,
+        code: document.getElementById('codeEditor').value,
+      }, 'code');
+      sendEncrypted('op', op); renderBoard();
+    };
+    document.getElementById('sendCommentBtn').onclick = () => {
+      const inp = document.getElementById('commentInput');
+      if (!inp.value.trim()) return;
+      const c = { id: crypto.randomUUID(), author: document.getElementById('name').value, text: inp.value.trim(), ts: Date.now() };
+      comments.push(c); inp.value = '';
+      sendEncrypted('comment', c); renderComments();
+    };
+
+    board.addEventListener('mousemove', (e) => {
+      const r = board.getBoundingClientRect();
+      sendEncrypted('presence', { name: document.getElementById('name').value, color: '#4c8dff', x: e.clientX - r.left, y: e.clientY - r.top, isAgent: false }, true);
+    });
+
+    document.getElementById('connectBtn').onclick = async () => {
+      const base = document.getElementById('endpoint').value.trim().replace(/\/$/, '');
+      const room = document.getElementById('room').value.trim();
+      const pass = document.getElementById('passphrase').value;
+      roomKey = await deriveWebKey(room, pass);
+      if (ws) ws.close();
+      ws = new WebSocket(`${base}/?room=${encodeURIComponent(room)}&peer=${encodeURIComponent(actorId)}`);
+      ws.onopen = async () => {
+        const pill = document.getElementById('statusPill');
+        pill.textContent = 'Connected · AES-256-GCM';
+        pill.classList.add('online');
+        for (const queued of doc.drainOfflineQueue()) await sendEncrypted('op', queued);
+      };
+      ws.onmessage = (ev) => handleIncoming(ev.data);
+      ws.onclose = () => {
+        const pill = document.getElementById('statusPill');
+        pill.textContent = 'Offline (CRDT queue)';
+        pill.classList.remove('online');
+      };
+    };
+
+    renderTableEditor();
+    renderBoard();
+  </script>
+</body>
+</html>

@@ -501,6 +501,100 @@ private fun Modifier.iosGlass(
         }
         return this.then(shadow).lowResGlass(backdrop, shape, resolution, body, effect).then(shade)
     }
+    val rimShadeAlpha = if (rim && p.rimShade && g.rimShade > 0f) {
+        ((if (dark) 0.28f else 0.10f) * g.rimShade * amount).coerceIn(0f, 1f)
+    } else 0f
+    // On API 33+, fold clear + frost + refraction + saturation + body tint +
+    // rim shade + rim light into ONE AGSL shader pass over the backdrop. For
+    // default small frost radii (<= 6 dp, blur == 0) the Gaussian frost blur
+    // runs inline in the same shader, eliminating all offscreen blur/blend
+    // render targets, the second lens pass and the clipped rim-light pass.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && p.lens) {
+        val thermal = glassThermalProfile(
+            InteractionGovernor.state, InteractionGovernor.thermalStatus,
+            InteractionGovernor.powerSave, 0L, InteractionGovernor.refreshHz,
+        )
+        val efficient = LabPerformance.efficientNow || thermal.efficientPass
+        val effectiveFrostDp = if (efficient) labBlurDp(g.frost, true) else g.frost
+        val effectiveDispersion = if (thermal.skipDispersion) 0f else g.dispersion
+        val inlineFrost = canInlineIosFrost(if (efficient) 0f else g.blur, effectiveFrostDp)
+        return this.trackGlassChromeBounds().then(shadow).drawBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@drawBackdrop
+                val cornerPx = cornerOf(shape, size, layoutDirection, this)
+                val bevelPx = g.bevelDp.dp.toPx() * amount
+                val refractPx = g.bendDp.dp.toPx() * amount
+                val shadeWidthPx = 0.75.dp.toPx()
+                val edgeAbs = if (p.edgeAbsorption) g.edgeAbsorption else 0f
+                val bodyShadeVal = if (dark) IosGlass.DARK_BODY_SHADE * amount else 0f
+                if (efficient) {
+                    val frostPx = effectiveFrostDp.dp.toPx() * amount
+                    val input = if (inlineFrost) null else blurEffect(frostPx)
+                    val sigma = if (inlineFrost) androidBlurSigma(frostPx) else 0f
+                    renderEffect = iosSinglePassEffect(IosSinglePassParams(
+                        cornerRadius = cornerPx, bevel = bevelPx, refract = refractPx,
+                        dispersion = effectiveDispersion, lightX = travelX, lightY = lightY,
+                        spec = rimLight, rimEven = rimEven,
+                        rimShadeAlpha = rimShadeAlpha, rimShadeWidth = shadeWidthPx,
+                        saturation = saturation, edgeAbsorb = edgeAbs, bodyShade = bodyShadeVal,
+                        bodyColor = body, useClear = false, frostOpacity = 1f, frostSigma = sigma,
+                    ), input)
+                } else if (inlineFrost) {
+                    val frostPx = if (p.frostLayer) effectiveFrostDp.dp.toPx() * amount else 0f
+                    renderEffect = iosSinglePassEffect(IosSinglePassParams(
+                        cornerRadius = cornerPx, bevel = bevelPx, refract = refractPx,
+                        dispersion = effectiveDispersion, lightX = travelX, lightY = lightY,
+                        spec = rimLight, rimEven = rimEven,
+                        rimShadeAlpha = rimShadeAlpha, rimShadeWidth = shadeWidthPx,
+                        saturation = saturation, edgeAbsorb = edgeAbs, bodyShade = bodyShadeVal,
+                        bodyColor = body, useClear = p.clearLayer,
+                        frostOpacity = if (p.frostLayer) frostOpacity else 0f,
+                        frostSigma = if (p.frostLayer) androidBlurSigma(frostPx) else 0f,
+                    ), null)
+                } else {
+                    // Large frost radius or blurred clear layer: keep hardware separable blur,
+                    // still blending into a single lens + body + rim pass.
+                    val clearIn = if (p.clearLayer) blurEffect(g.blur.dp.toPx() * amount) else null
+                    val frostIn = if (p.frostLayer) blurEffect(effectiveFrostDp.dp.toPx() * amount) else null
+                    val input: RenderEffect?
+                    val passUseClear: Boolean
+                    val passFrostOp: Float
+                    if (p.clearLayer && p.frostLayer && frostOpacity > 0.001f) {
+                        val frostScaled = colourEffect(1f, frostOpacity, frostIn)
+                        input = if (frostScaled != null) {
+                            RenderEffect.createBlendModeEffect(
+                                clearIn ?: RenderEffect.createOffsetEffect(0f, 0f),
+                                frostScaled, android.graphics.BlendMode.SRC_OVER,
+                            )
+                        } else clearIn
+                        passUseClear = true
+                        passFrostOp = 0f
+                    } else if (p.frostLayer) {
+                        input = frostIn
+                        passUseClear = false
+                        passFrostOp = frostOpacity
+                    } else {
+                        input = clearIn
+                        passUseClear = true
+                        passFrostOp = 0f
+                    }
+                    renderEffect = iosSinglePassEffect(IosSinglePassParams(
+                        cornerRadius = cornerPx, bevel = bevelPx, refract = refractPx,
+                        dispersion = g.dispersion, lightX = travelX, lightY = lightY,
+                        spec = rimLight, rimEven = rimEven,
+                        rimShadeAlpha = rimShadeAlpha, rimShadeWidth = shadeWidthPx,
+                        saturation = saturation, edgeAbsorb = edgeAbs, bodyShade = bodyShadeVal,
+                        bodyColor = body, useClear = passUseClear, frostOpacity = passFrostOp, frostSigma = 0f,
+                    ), input)
+                }
+            },
+            highlight = null,
+            shadow = null,
+            onDrawSurface = null,
+        )
+    }
     if (LabPerformance.efficientNow) {
         // One sampling/lens pass instead of a clear pass followed by a frosted pass.
         return this.then(shadow).drawBackdrop(backdrop = backdrop, shape = { shape }, effects = {
@@ -510,8 +604,7 @@ private fun Modifier.iosGlass(
             .then(shade)
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        // The same two layers, the frost over the clear glass, blended in one
-        // pane: the page is recorded, clipped and kept once instead of twice.
+        // Lens off: plain blur + colour filter blended in one pane.
         return this.then(shadow).drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
@@ -590,13 +683,41 @@ internal fun Modifier.paneShadow(shape: Shape, radius: Dp, offsetY: Dp, color: C
         val inside = android.graphics.Path().apply {
             addRoundRect(0f, 0f, size.width, size.height, corner, corner, android.graphics.Path.Direction.CW)
         }
+        val pad = kotlin.math.ceil(blur * 3f + kotlin.math.abs(dy) + 2f).toInt()
+        val w = kotlin.math.ceil(size.width).toInt()
+        val h = kotlin.math.ceil(size.height).toInt()
+        // Cache the blurred shadow in an offscreen RenderNode per size so
+        // static panes never re-run clipOutPath + BlurMaskFilter on scroll frames.
+        val cachedNode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && paint.alpha > 0 && w > 0 && h > 0) {
+            android.graphics.RenderNode("notesis-pane-shadow").apply {
+                setPosition(-pad, -pad, w + pad, h + pad)
+                setUseCompositingLayer(true, null)
+            }
+        } else null
+        fun recordShadow(node: android.graphics.RenderNode) {
+            val rec = node.beginRecording(w + pad * 2, h + pad * 2)
+            try {
+                rec.translate(pad.toFloat(), pad.toFloat())
+                rec.save()
+                rec.clipOutPath(inside)
+                rec.drawRoundRect(0f, dy, size.width, size.height + dy, corner, corner, paint)
+                rec.restore()
+            } finally {
+                node.endRecording()
+            }
+        }
         onDrawWithContent {
             if (paint.alpha > 0 && size.width > 0f && size.height > 0f) drawIntoCanvas { c ->
                 val canvas = c.nativeCanvas
-                canvas.save()
-                canvas.clipOutPath(inside)
-                canvas.drawRoundRect(0f, dy, size.width, size.height + dy, corner, corner, paint)
-                canvas.restore()
+                if (cachedNode != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canvas.isHardwareAccelerated) {
+                    if (!cachedNode.hasDisplayList()) recordShadow(cachedNode)
+                    canvas.drawRenderNode(cachedNode)
+                } else {
+                    canvas.save()
+                    canvas.clipOutPath(inside)
+                    canvas.drawRoundRect(0f, dy, size.width, size.height + dy, corner, corner, paint)
+                    canvas.restore()
+                }
             }
             drawContent()
         }

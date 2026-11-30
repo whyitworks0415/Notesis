@@ -288,9 +288,20 @@ class NoteCommandsTest {
         assertEquals(0, memory.released)
         commands.run("undo")
         assertEquals(1, memory.released)
-        // A batch that fails lets go of the copy of the change that failed and of the one it took back.
+        // A batch touching the same note keeps one backup copy and lets it go when the batch fails.
         commands.runAll(listOf("page add Maths", "page rm Maths 40"))
-        assertEquals(3, memory.released)
+        assertEquals(2, memory.released)
+        // Multiple page edits to the same note in one batch coalesce into one save and still undo cleanly.
+        val savesBefore = memory.saves
+        val batch = json(commands.runAll(listOf("page add Maths", "toc set Maths 1 Intro", "toc set Maths 2 Body")))
+        assertTrue(batch.getBoolean("ok"))
+        assertEquals(1, memory.saves - savesBefore)
+        assertEquals(4, memory.pages.getValue("n1").size)
+        assertEquals("Intro", memory.pages.getValue("n1")[0].tocTitle)
+        assertEquals("Body", memory.pages.getValue("n1")[1].tocTitle)
+        assertTrue(json(commands.run("undo")).getBoolean("ok"))
+        assertEquals(3, memory.pages.getValue("n1").size)
+        assertNull(memory.pages.getValue("n1")[0].tocTitle)
         // Past the steps that can be taken back, the oldest copies go as the newest are made.
         val before = memory.released
         repeat(NoteCommands.UNDO_STEPS + 5) { commands.run("page add Maths") }

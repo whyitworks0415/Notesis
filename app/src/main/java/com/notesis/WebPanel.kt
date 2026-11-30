@@ -291,16 +291,28 @@ internal fun WebPanel(
     // second, so the bar follows a scroll or a change of theme as it happens.
     // Until the page answers, the bar is the panel's surface.
     var pageColors by remember(web) { mutableStateOf<PageColors?>(null) }
-    LaunchedEffect(web) {
+    val darkTheme = androidx.compose.foundation.isSystemInDarkTheme()
+    LaunchedEffect(web, address, darkTheme) {
         val view = web ?: return@LaunchedEffect
         var asked = 0
-        while (true) {
-            // Each look makes the page work out its style and layout; asked five
-            // times a second all along, a chat streaming an answer was laid out
-            // again for it every 200ms. Quick while the page arrives, then once
-            // a second, and not at all while the pen is on the note beside it.
-            if (InteractionGovernor.state != Interaction.WRITING) runCatching {
-                view.evaluateJavascript(PAGE_TOP_COLOR_JS) { result -> parsePageColors(result)?.let { pageColors = it } }
+        var lastResult: PageColors? = null
+        var stableMatches = 0
+        // Sample quickly while a page arrives or changes URL/theme, then stop once
+        // the colours settle instead of forcing 6x elementFromPoint layout every second forever.
+        while (asked < PAGE_TOP_COLOR_QUICK_LOOKS + 6) {
+            if (InteractionGovernor.state != Interaction.WRITING) {
+                val loaded = view.progress >= 100
+                runCatching {
+                    view.evaluateJavascript(PAGE_TOP_COLOR_JS) { result ->
+                        val parsed = parsePageColors(result)
+                        if (parsed != null) {
+                            if (parsed == lastResult && loaded) stableMatches++ else stableMatches = 0
+                            lastResult = parsed
+                            if (pageColors != parsed) pageColors = parsed
+                        }
+                    }
+                }
+                if (loaded && stableMatches >= 2 && asked >= 4) break
             }
             delay(pageColorDelay(asked++))
         }
@@ -338,9 +350,11 @@ internal fun WebPanel(
     )
 
     // Beside the note it stands on the window's end edge, square into it; floating it is round all round.
+    // The WebView and its background fill the panel completely, so always use an opaque chrome surface
+    // instead of running an occluded glass blur behind the browser.
     val outline = edgePanelShape(corner, flushEnd = insets && onMove == null)
     SkinSurface(modifier = modifier, corner = corner, flushEnd = insets && onMove == null,
-        role = if (popup) ChromeRole.POPUP else ChromeRole.SIDEBAR) {
+        role = ChromeRole.SIDEBAR) {
         // The whole panel keeps clear of the system bars, not just its header: a
         // chat composer pinned to the bottom of the page was sitting under the
         // navigation bar with nothing holding it up.

@@ -724,9 +724,21 @@ private class CompositeBox(
     }
 }
 
-private fun fill(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.FILL }
+private val texFillPaint = ThreadLocal.withInitial {
+    Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+}
 
-private fun stroke(color: Int, width: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    this.color = color; style = Paint.Style.STROKE; strokeWidth = width
-    strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
+private val texStrokePaint = ThreadLocal.withInitial {
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+}
+
+private fun fill(color: Int) = texFillPaint.get()!!.apply { this.color = color }
+
+private fun stroke(color: Int, width: Float) = texStrokePaint.get()!!.apply {
+    this.color = color
+    strokeWidth = width
 }

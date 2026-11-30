@@ -113,6 +113,7 @@ internal object StrokeTags {
     fun carry(from: Stroke, to: Stroke) {
         if (from !== to) of(from).let { if (it != 0) set(to, it) }
         StrokeLayers.carry(from, to)
+        StrokeIds.carry(from, to)
     }
 
     // ponytail: random ids, collisions are one in four million per pair of groups on a page.
@@ -1312,7 +1313,7 @@ class NoteStore(context: Context) {
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, file.name + ".tmp")
         java.io.FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
-        tmp.renameTo(file)
+        replaceFileAtomically(tmp, file)
     }.getOrDefault(false)
 
     /** [title] null keeps the title it has: the editor's saves, so a rename made while it is open stands. */
@@ -1328,13 +1329,19 @@ class NoteStore(context: Context) {
     }
 
     private fun atomicText(file: File, text: String) {
-        val atomic = android.util.AtomicFile(file)
-        val output = atomic.startWrite()
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
         try {
-            output.write(text.toByteArray(Charsets.UTF_8))
-            atomic.finishWrite(output)
+            java.io.FileOutputStream(tmp).use { output ->
+                output.write(text.toByteArray(Charsets.UTF_8))
+                output.flush()
+                runCatching { output.fd.sync() }
+            }
+            if (!replaceFileAtomically(tmp, file)) {
+                throw java.io.IOException("Couldn't replace ${file.name}")
+            }
         } catch (error: Throwable) {
-            atomic.failWrite(output)
+            tmp.delete()
             throw error
         }
     }
@@ -1438,7 +1445,7 @@ class NoteStore(context: Context) {
                 val tmp = File(targetPdfFile.parentFile, "doc.pdf.tmp")
                 targetPdf.save(tmp)
                 targetPdf.close()
-                tmp.renameTo(targetPdfFile)
+                replaceFileAtomically(tmp, targetPdfFile)
             }
             writeMeta(targetId, title, target)
         } finally {
@@ -1734,7 +1741,9 @@ class NoteStore(context: Context) {
      * of built coarse and immediately rebuilt.
      */
     fun loadPage(id: String, page: Page, epsilon: Float): List<Stroke> =
-        readStrokes(File(root, "$id/pages/${page.id}.bin"), epsilon)
+        readStrokes(File(root, "$id/pages/${page.id}.bin"), epsilon).also { strokes ->
+            StrokeIds.loadPage(File(root, "$id/pages/${page.id}.ids.json"), strokes)
+        }
 
     /**
      * Masking tape is strokes too, kept in its own file so that a page's ink and
@@ -1754,6 +1763,7 @@ class NoteStore(context: Context) {
             // The vanishing pen's strokes live only in memory: leave the note and they are gone.
             val kept = page.allStrokes.filterNot { Tool.isVanishing(it.brush.family) }
             appendOrWriteStrokes(File(dir, "${page.id}.bin"), kept, page.savedOnDisk)
+            StrokeIds.savePage(File(dir, "${page.id}.ids.json"), kept)
             // The page has changed: its kept picture no longer shows it.
             pagePictures.drop(id, page.id)
             page.savedOnDisk = kept.size
@@ -1782,7 +1792,8 @@ class NoteStore(context: Context) {
         val live = document.pages
             .flatMap {
                 // .mesh: the GPU ink renderer's cache of the page's triangles (NativeInk), kept until its page goes.
-                listOf("${it.id}.bin", "${it.id}.mask", "${it.id}.txt", "${it.id}$BOX_INDEX", "${it.id}.mesh")
+                // .ids.json: stable per-stroke object IDs for concurrent collaboration and provenance.
+                listOf("${it.id}.bin", "${it.id}.mask", "${it.id}.txt", "${it.id}$BOX_INDEX", "${it.id}.mesh", "${it.id}.ids.json")
             }
             .toSet()
         dir.listFiles()?.forEach { if (it.name !in live) it.delete() }
@@ -1805,7 +1816,7 @@ class NoteStore(context: Context) {
         val stale = System.currentTimeMillis() - auto.lastModified() > THUMB_INTERVAL_MS
         val behind = firstPageChanged || id in thumbBehind
         val closing = thumbOnClose.remove(id)
-        if (thumbnailDue(auto.isFile, behind, stale, closing)) {
+        if (thumbnailDue(auto.isFile, behind, stale, closing) && (closing || InteractionGovernor.state != Interaction.WRITING)) {
             writeAutoThumbnail(id, document)
             thumbBehind.remove(id)
         } else if (behind) {
@@ -1905,6 +1916,10 @@ class NoteStore(context: Context) {
         }
         val copy = Document(captured.map { it.copy }.toMutableList()).also { it.layers.copyFrom(document.layers) }
         val board = document.board
+        // Always carry board pictures/text boxes into the snapshot so meta.json never drops them.
+        if (board.images.isNotEmpty()) {
+            copy.board.images.addAll(board.images.map { it.copy() })
+        }
         if (board.dirty) {
             copy.board.strokes.addAll(board.strokes)
             copy.board.masks.addAll(board.masks.map { PageMask(it.stroke) })
@@ -2551,9 +2566,13 @@ class NoteStore(context: Context) {
             // Through the GPU, as the page is seen: see [renderOnGpu].
             val bitmap = renderOnGpu(width, height, paint)
                 ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { paint(Canvas(it), ArrayList()) }
-            val tmp = File(root, "$id/$AUTO_THUMB.tmp")
-            tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 90, it) }
-            tmp.renameTo(File(root, "$id/$AUTO_THUMB"))
+            try {
+                val tmp = File(root, "$id/$AUTO_THUMB.tmp")
+                tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 90, it) }
+                replaceFileAtomically(tmp, File(root, "$id/$AUTO_THUMB"))
+            } finally {
+                bitmap.recycle()
+            }
         }
     }
 
@@ -2739,7 +2758,7 @@ class NoteStore(context: Context) {
             out.flush()
             stream.fd.sync()
         }
-        return tmp.renameTo(file)
+        return replaceFileAtomically(tmp, file)
     }
 
     private fun readStrokes(file: File, epsilon: Float = STROKE_EPSILON): List<Stroke> {
@@ -3023,3 +3042,32 @@ internal fun sampleSizeFor(width: Int, height: Int, targetPx: Int): Int {
  */
 internal fun thumbnailDue(exists: Boolean, behind: Boolean, stale: Boolean, closing: Boolean): Boolean =
     !exists || (behind && (stale || closing))
+
+/**
+ * Moves [source] into [target], replacing an existing destination on both POSIX
+ * and Windows. Falls back from an atomic replace to a regular replacing move
+ * when the filesystem refuses atomic replace.
+ */
+internal fun replaceFileAtomically(source: File, target: File): Boolean {
+    return try {
+        try {
+            java.nio.file.Files.move(
+                source.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            java.nio.file.Files.move(
+                source.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
+        true
+    } catch (_: Exception) {
+        if (source.renameTo(target)) true
+        else if (target.exists() && target.delete() && source.renameTo(target)) true
+        else false
+    }
+}

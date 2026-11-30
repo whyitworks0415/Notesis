@@ -263,6 +263,16 @@ internal class SubframeBlurView(context: Context) : View(context) {
 internal fun autoInkStreak(blurOn: Boolean, displayHz: Float): Boolean =
     blurOn && displayHz <= AUTO_STREAK_MAX_HZ
 
+/**
+ * Whether the translucent View-based prediction tip cap should draw on a screen
+ * of [displayHz]. At 60 Hz the longer frame step benefits from the soft cap;
+ * on 90/120 Hz screens front-buffered wet ink already draws the predicted tip
+ * natively, while invalidating a regular View per pen move wakes the entire
+ * HWUI/Compose window and competes with the ink render thread.
+ */
+internal fun softPredictionHeadAllowed(displayHz: Float): Boolean =
+    displayHz <= AUTO_STREAK_MAX_HZ
+
 private const val AUTO_STREAK_MAX_HZ = 75f
 
 /**
@@ -316,9 +326,33 @@ internal class PenPulseSurface(context: android.content.Context) : android.view.
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
+    private var frameRateVoted = false
+
+    private fun clearFrameRateVoteLocked() {
+        if (frameRateVoted && ready && android.os.Build.VERSION.SDK_INT >= 30) {
+            runCatching { holder.surface.setFrameRate(0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
+            frameRateVoted = false
+        }
+    }
+
+    private fun ensureThread(): android.os.Handler? {
+        handler?.let { return it }
+        synchronized(lock) {
+            if (!ready) return null
+            handler?.let { return it }
+            val t = android.os.HandlerThread("pen-pulse", android.os.Process.THREAD_PRIORITY_DISPLAY).also { it.start() }
+            thread = t
+            return android.os.Handler(t.looper).also { handler = it }
+        }
+    }
+
     private val frame = object : android.view.Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
-            if (!running || !writing()) { running = false; return }
+            if (!running || !writing()) {
+                running = false
+                synchronized(lock) { clearFrameRateVoteLocked() }
+                return
+            }
             synchronized(lock) {
                 if (!ready) { running = false; return }
                 val canvas = runCatching { holder.surface.lockHardwareCanvas() }.getOrNull()
@@ -336,12 +370,13 @@ internal class PenPulseSurface(context: android.content.Context) : android.view.
     fun start(hz: Float) {
         rateHz = hz
         if (running) return
-        val h = handler ?: return
+        val h = ensureThread() ?: return
         running = true
         h.post {
             synchronized(lock) {
                 if (ready && android.os.Build.VERSION.SDK_INT >= 30 && rateHz >= 1f) {
                     runCatching { holder.surface.setFrameRate(rateHz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) }
+                    frameRateVoted = true
                 }
             }
             android.view.Choreographer.getInstance().postFrameCallback(frame)
@@ -349,9 +384,6 @@ internal class PenPulseSurface(context: android.content.Context) : android.view.
     }
 
     override fun surfaceCreated(holder: android.view.SurfaceHolder) {
-        val t = android.os.HandlerThread("pen-pulse", android.os.Process.THREAD_PRIORITY_DISPLAY).also { it.start() }
-        thread = t
-        handler = android.os.Handler(t.looper)
         synchronized(lock) { ready = true }
     }
 
@@ -360,7 +392,10 @@ internal class PenPulseSurface(context: android.content.Context) : android.view.
     override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
         running = false
         // Held while a frame is drawn, so the surface is never let go in the middle of one.
-        synchronized(lock) { ready = false }
+        synchronized(lock) {
+            clearFrameRateVoteLocked()
+            ready = false
+        }
         handler = null
         thread?.quitSafely()
         thread = null

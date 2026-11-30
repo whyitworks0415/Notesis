@@ -115,6 +115,26 @@ private class LowResGlassNode(
     private var coordinates: LayoutCoordinates? by mutableStateOf(null, neverEqualPolicy())
 
     private val clip = Path()
+    private var clipWidth = Float.NaN
+    private var clipHeight = Float.NaN
+    private var clipDensity = Float.NaN
+    private var clipDir: androidx.compose.ui.unit.LayoutDirection? = null
+    private var clipShape: Shape? = null
+
+    private fun updateClipIfNeeded(scope: ContentDrawScope) {
+        if (clipShape == shape && clipWidth == scope.size.width && clipHeight == scope.size.height &&
+            clipDensity == scope.density && clipDir == scope.layoutDirection) return
+        clip.reset()
+        when (val outline = shape.createOutline(scope.size, scope.layoutDirection, scope)) {
+            is Outline.Generic -> clip.addPath(outline.path)
+            else -> clip.addOutline(outline)
+        }
+        clipShape = shape
+        clipWidth = scope.size.width
+        clipHeight = scope.size.height
+        clipDensity = scope.density
+        clipDir = scope.layoutDirection
+    }
 
     override fun onAttach() {
         layer = requireGraphicsContext().createGraphicsLayer()
@@ -150,11 +170,7 @@ private class LowResGlassNode(
                 layer.renderEffect = effect(frame)?.asComposeRenderEffect()
                 appliedFrame = frame
             }
-            clip.reset()
-            when (val outline = shape.createOutline(size, layoutDirection, this)) {
-                is Outline.Generic -> clip.addPath(outline.path)
-                else -> clip.addOutline(outline)
-            }
+            updateClipIfNeeded(this)
             clipPath(clip) {
                 scale(1f / s, 1f / s, pivot = Offset.Zero) { drawLayer(layer) }
                 if (surface.alpha > 0f) drawRect(surface)

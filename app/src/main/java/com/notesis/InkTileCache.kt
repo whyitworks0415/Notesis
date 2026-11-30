@@ -597,10 +597,11 @@ internal class InkTileCache(
             backlog = true
             return tile
         }
-        // Folding the delta into the base is tidying, and waits for room;
-        // past 32 strokes it is due regardless.
+        // Folding the delta into the base is tidying, and waits for room and
+        // idle; only a very large delta forces an early fold so active writing
+        // does not stall on full-tile GPU re-rasterization.
         val fold = tile.appended.isNotEmpty() &&
-            (tile.appended.size >= 32 || consolidate && mayRecord())
+            (tile.appended.size >= 128 || (consolidate && mayRecord()) || (tile.appended.size >= 32 && consolidate))
         if (tile.dirty || fold) {
             val started = System.nanoTime()
             val left = (key.x * TILE_PX - GUTTER_PX) / scale

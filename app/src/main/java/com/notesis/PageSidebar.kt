@@ -474,9 +474,14 @@ internal fun PageSidebar(
                                 TextButton(onClick = { goingTo = true }) { Text("Go to") }
                                 ColumnsStepper(columns, onColumns)
                             }
+                            // Precompute O(1) attachment/host lookups so 288+ page grids avoid O(N^2) scans per card.
+                            val pageById = remember(pages) { pages.associateBy { it.id } }
+                            val hostsWithBeside = remember(pages) { pages.mapNotNullTo(HashSet()) { it.besideOf } }
                             // A practice page put away with its host's attachments is left out, as it is on the canvas.
-                            val laidOut = pages.filterIndexed { i, _ -> doc.isShown(i) }
-                            val shownPages = if (bookmarksOnly) laidOut.filter { it.bookmarked } else laidOut
+                            val laidOut = remember(pages, doc) { pages.filterIndexed { i, _ -> doc.isShown(i) } }
+                            val shownPages = remember(laidOut, bookmarksOnly) {
+                                if (bookmarksOnly) laidOut.filter { it.bookmarked } else laidOut
+                            }
                             // Measure the current page's row first rather than
                             // preparing the first rows and immediately jumping.
                             val firstCard = shownPages.indexOfFirst { pageIndices[it.id] == currentPage }.coerceAtLeast(0)
@@ -544,8 +549,11 @@ internal fun PageSidebar(
                                         onBackgroundAll = { onBackgroundAll(page.background, page.templateId) },
                                         onPageSize = { sizingPage = index },
                                         practice = page.besideOf != null,
-                                        hasAttachments = doc.hasAttachments(index),
-                                        attachmentsHidden = doc.hostOf(page).attachmentsHidden,
+                                        hasAttachments = run {
+                                            val host = page.besideOf?.let { pageById[it] } ?: page
+                                            host.attachments.isNotEmpty() || page.attachments.isNotEmpty() || host.id in hostsWithBeside
+                                        },
+                                        attachmentsHidden = (page.besideOf?.let { pageById[it] } ?: page).attachmentsHidden,
                                         onAttach = { onAttach(index) },
                                         onAttachmentsHidden = { onAttachmentsHidden(index, it) },
                                     )
@@ -609,6 +617,13 @@ internal fun PageSidebar(
                             val listState = androidx.compose.foundation.lazy.rememberLazyListState()
                             val tocFolded = remember { androidx.compose.runtime.mutableStateListOf<String>() }
                             var tocPictures by remember { mutableStateOf(false) }
+                            val pdfPageToIndex = remember(pages) {
+                                HashMap<Int, Int>(pages.size).apply {
+                                    pages.forEachIndexed { idx, p ->
+                                        if (p.background == PageBackground.PDF && p.pdfPageIndex !in this) this[p.pdfPageIndex] = idx
+                                    }
+                                }
+                            }
                             LazyColumn(
                                 Modifier.weight(1f).glassEdges(listState),
                                 state = listState,
@@ -624,7 +639,7 @@ internal fun PageSidebar(
                                     if (showPdfOutline) items(pdfOutline.filter {
                                         needle.isEmpty() || it.title.contains(needle, ignoreCase = true)
                                     }) { entry ->
-                                        val target = pages.indexOfFirst { it.background == PageBackground.PDF && it.pdfPageIndex == entry.pdfPage }
+                                        val target = pdfPageToIndex[entry.pdfPage] ?: -1
                                         Row(
                                             Modifier
                                                 .fillMaxWidth()

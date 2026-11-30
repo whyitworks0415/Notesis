@@ -104,6 +104,9 @@ internal interface NoteWorkspace {
     fun shareFile(path: String): String? = null
     /** Takes a file [shareFile] put out away again. */
     fun unshareFile(path: String) {}
+    /** Batch lifecycle hooks so disk workspaces can reuse open PDFs across chunks. */
+    fun beginBatch() {}
+    fun endBatch() {}
 }
 
 /** A bookmark of a note's PDF: its title, the PDF page it opens (from 0), how deep it sits. */
@@ -569,6 +572,17 @@ internal class NoteCommands(private val workspace: NoteWorkspace) {
         return runAll(listOf("undo"))
     }
 
+    private val batchDocs = HashMap<String, Pair<String, Document>>()
+    private val batchKept = HashMap<String, Any>()
+
+    private fun flushBatchDocs() {
+        if (batchDocs.isEmpty()) return
+        for ((id, pair) in batchDocs) {
+            workspace.save(id, pair.first, pair.second)
+        }
+        batchDocs.clear()
+    }
+
     /**
      * Several lines as one change: done in order, and if one fails the ones
      * before it are taken back, so the notes are as they were or as all the
@@ -578,12 +592,18 @@ internal class NoteCommands(private val workspace: NoteWorkspace) {
     fun runAll(lines: List<String>): String {
         held.clear()
         touched.clear()
+        batchDocs.clear()
+        batchKept.clear()
+        workspace.beginBatch()
         var ok = false
         try {
             val answer = runBatch(lines)
             ok = runCatching { JSONObject(answer).optBoolean("ok") }.getOrDefault(false)
             return answer
         } finally {
+            batchDocs.clear()
+            batchKept.clear()
+            runCatching { workspace.endBatch() }
             // A batch that failed was taken back on disk, which is what the screen still shows.
             for (id in held) runCatching { workspace.letGo(id, changed = ok && id in touched) }
             held.clear()
@@ -601,14 +621,24 @@ internal class NoteCommands(private val workspace: NoteWorkspace) {
                 if (command.firstOrNull() == "undo" && commands.size > 1) throw CommandError("undo goes on a line of its own.")
                 done += execute(command)
             } catch (error: CommandError) {
+                batchDocs.clear()
                 // Taken back in reverse, so each revert finds what it left.
                 for (step in done.asReversed()) { step.revert?.let { runCatching(it) }; step.release?.let { runCatching(it) } }
                 return failure(error, line = index + 1, of = commands.size, undone = done.count { it.revert != null })
             } catch (error: Exception) {
+                batchDocs.clear()
                 for (step in done.asReversed()) { step.revert?.let { runCatching(it) }; step.release?.let { runCatching(it) } }
                 return failure(CommandError("It failed: ${error.message ?: error.javaClass.simpleName}"),
                     line = index + 1, of = commands.size, undone = done.count { it.revert != null })
             }
+        }
+        try {
+            flushBatchDocs()
+        } catch (error: Exception) {
+            batchDocs.clear()
+            for (step in done.asReversed()) { step.revert?.let { runCatching(it) }; step.release?.let { runCatching(it) } }
+            return failure(CommandError("It failed: ${error.message ?: error.javaClass.simpleName}"),
+                line = commands.size, of = commands.size, undone = done.count { it.revert != null })
         }
         val changes = done.filter { it.revert != null }
         var step = 0L
@@ -652,6 +682,8 @@ internal class NoteCommands(private val workspace: NoteWorkspace) {
         val rest = words.drop(if (words[0] in single || words.size < 2) 1 else 2)
         val usage = COMMAND_USAGE[name] ?: throw CommandError("There is no command \"${words.joinToString(" ").take(40)}\". `help` lists them.",
             code = "UNKNOWN_COMMAND")
+        // Any command outside changePages reads or mutates disk directly: flush pending batch edits first.
+        if (name !in PAGE_CHANGE_COMMANDS) flushBatchDocs()
         fun args(valued: Set<String> = emptySet(), flags: Set<String> = emptySet()) = Args.of(rest, valued, flags, usage)
         return when (name) {
             "help" -> help(rest)
@@ -1663,26 +1695,43 @@ internal class NoteCommands(private val workspace: NoteWorkspace) {
     }
 
     /**
-     * A change to a note's pages: what they were is kept first, the change is
-     * made on the loaded note and saved, and undo puts the kept copy back.
+     * A change to a note's pages: what they were is kept once per note per batch,
+     * edits are coalesced on the loaded document and flushed once when the batch
+     * finishes (or before a non-page command runs), and undo puts the kept copy back.
      */
     private fun changePages(args: Args, usage: String, label: String, change: (Document) -> JSONObject): Done {
         val meta = changeable(args, usage)
         if (meta.kind != NoteKind.INK) throw CommandError("\"${meta.title}\" is a Markdown note; it has no pages.")
-        val kept = workspace.keep(meta.id)
-        val document = workspace.load(meta.id)
+        val firstKeep = meta.id !in batchKept
+        val kept = batchKept.getOrPut(meta.id) { workspace.keep(meta.id) }
+        val document = batchDocs[meta.id]?.second ?: workspace.load(meta.id).also { batchDocs[meta.id] = meta.title to it }
         val result = try {
-            change(document).also { workspace.save(meta.id, meta.title, document) }
+            change(document)
         } catch (error: Exception) {
-            // Something may already be written (a stroke file, say): put it all back.
-            runCatching { workspace.bring(meta.id, kept) }
-            runCatching { workspace.release(kept) }
+            batchDocs.remove(meta.id)
+            if (firstKeep) {
+                batchKept.remove(meta.id)
+                // Something may already be written (a stroke file, say): put it all back.
+                runCatching { workspace.bring(meta.id, kept) }
+                runCatching { workspace.release(kept) }
+            }
             throw error
         }
-        return Done(result, "$label in \"${meta.title}\"", revert = { workspace.bring(meta.id, kept) }, release = { workspace.release(kept) })
+        return if (firstKeep) {
+            Done(result, "$label in \"${meta.title}\"", revert = { workspace.bring(meta.id, kept) }, release = { workspace.release(kept) })
+        } else {
+            // Reverted by the first step's kept copy for this note in the same batch.
+            Done(result, "$label in \"${meta.title}\"", revert = {}, release = null)
+        }
     }
 
     companion object {
+        private val PAGE_CHANGE_COMMANDS = setOf(
+            "page add", "page rm", "page mv", "page dup", "page paper", "page bookmark",
+            "toc set", "toc rm", "toc clear", "toc import-pdf",
+            "text add", "text edit", "text style", "text rm",
+            "ink add", "ink erase",
+        )
         const val UNDO_STEPS = 20
         /** How much a read gives at once, in characters, unless asked for more or less: about what an agent can take in without trouble. */
         const val READ_BUDGET = 12_000

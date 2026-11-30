@@ -46,8 +46,10 @@ object L10n {
     var language by mutableStateOf(AppLanguage.ENGLISH)
         private set
 
+    private class Template(val regex: Regex, val ko: String, val literal: String)
+
     private var exact: Map<String, String> = emptyMap()
-    private var patterns: List<Pair<Regex, String>> = emptyList()
+    private var patterns: List<Template> = emptyList()
     private val cache = object : java.util.LinkedHashMap<String, String>(512, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 2048
     }
@@ -76,7 +78,7 @@ object L10n {
             context.assets.open("i18n/ko.tsv").bufferedReader(Charsets.UTF_8).readLines()
         }.getOrDefault(emptyList())
         val table = HashMap<String, String>(lines.size * 2)
-        val templates = ArrayList<Pair<Regex, String>>()
+        val templates = ArrayList<Template>()
         for (line in lines) {
             if (line.isBlank() || line.startsWith("#")) continue
             val tab = line.indexOf('\t')
@@ -84,11 +86,11 @@ object L10n {
             val en = unescape(line.substring(0, tab))
             val ko = unescape(line.substring(tab + 1))
             if (ko.isEmpty()) continue
-            if (PLACE.containsMatchIn(en)) templates += templateRegex(en) to ko else table[en] = ko
+            if (PLACE.containsMatchIn(en)) templates += templateOf(en, ko) else table[en] = ko
         }
         exact = table
         // The longest first: "Delete folder \"{0}\"?" before "Delete {0}?".
-        patterns = templates.sortedByDescending { it.first.pattern.length }
+        patterns = templates.sortedByDescending { it.regex.pattern.length }
         loaded = true
     }
 
@@ -106,15 +108,25 @@ object L10n {
         val trimmed = english.trim()
         if (trimmed != english) exact[trimmed]?.let { return english.replace(trimmed, it) }
         countRule(english)?.let { return it }
-        if (depth < 3) for ((regex, ko) in patterns) {
-            val match = regex.matchEntire(english) ?: continue
-            var result = ko
+        // Fast reject strings with no ASCII letters (e.g. timer digits "0:24", page counters "12 / 288").
+        if (depth < 3 && hasAsciiLetter(english)) for (t in patterns) {
+            if (t.literal.isNotEmpty() && !english.contains(t.literal)) continue
+            val match = t.regex.matchEntire(english) ?: continue
+            var result = t.ko
             match.groupValues.drop(1).forEachIndexed { i, value ->
                 result = result.replace("{$i}", translate(value, depth + 1))
             }
             return result
         }
         return english
+    }
+
+    private fun hasAsciiLetter(text: String): Boolean {
+        for (i in text.indices) {
+            val c = text[i]
+            if (c in 'A'..'Z' || c in 'a'..'z') return true
+        }
+        return false
     }
 
     /** "3 notes" - [countNoun]'s shape - as Korean counts it: "노트 3개", "3페이지". */
@@ -138,17 +150,22 @@ object L10n {
         "part" to "#칸", "match" to "#건", "matche" to "#건", "result" to "결과 #개", "card" to "카드 #장", "tab" to "탭 #개",
     )
 
-    /** [en] as a pattern: each place, in the order it comes, is a group; the Korean line names them {0}, {1}... */
-    private fun templateRegex(en: String): Regex {
+    /** [en] as a pattern plus its longest literal segment for fast O(1) rejection before running regex. */
+    private fun templateOf(en: String, ko: String): Template {
         val sb = StringBuilder()
         var last = 0
+        var longestLiteral = ""
         for (m in PLACE.findAll(en)) {
-            sb.append(Regex.escape(en.substring(last, m.range.first).replace("%%", "%")))
+            val lit = en.substring(last, m.range.first).replace("%%", "%")
+            if (lit.length > longestLiteral.length) longestLiteral = lit
+            sb.append(Regex.escape(lit))
             sb.append("(.+?)")
             last = m.range.last + 1
         }
-        sb.append(Regex.escape(en.substring(last).replace("%%", "%")))
-        return Regex(sb.toString(), RegexOption.DOT_MATCHES_ALL)
+        val tail = en.substring(last).replace("%%", "%")
+        if (tail.length > longestLiteral.length) longestLiteral = tail
+        sb.append(Regex.escape(tail))
+        return Template(Regex(sb.toString(), RegexOption.DOT_MATCHES_ALL), ko, longestLiteral)
     }
 
     private fun unescape(s: String): String = s.replace("\\n", "\n").replace("\\t", "\t")
@@ -166,10 +183,14 @@ internal val String.tr: String get() = L10n.tr(this)
  */
 @Composable
 internal fun TextStyle.forLanguage(): TextStyle =
-    if (!L10n.korean) this
-    else merge(TextStyle(localeList = KOREAN_LOCALES, lineBreak = LineBreak.Paragraph.copy(wordBreak = androidx.compose.ui.text.style.LineBreak.WordBreak.Phrase)))
+    if (!L10n.korean || localeList == KOREAN_LOCALES) this
+    else merge(KOREAN_STYLE_PATCH)
 
 private val KOREAN_LOCALES = LocaleList(Locale("ko-KR"))
+private val KOREAN_STYLE_PATCH = TextStyle(
+    localeList = KOREAN_LOCALES,
+    lineBreak = LineBreak.Paragraph.copy(wordBreak = LineBreak.WordBreak.Phrase),
+)
 
 /**
  * Material's Text, with its words in the language chosen. Declared in this

@@ -2,6 +2,7 @@ package com.notesis
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -109,6 +110,21 @@ class MornyeLookTest {
         assertEquals(true, MornyeGlass().smoothCorners)
         val off = MornyeGlass(smoothCorners = false)
         assertEquals(off, MornyeGlass.fromJson(off.toJson()))
+    }
+
+    @Test fun `capsules and circles resolve to native rounded outlines without polygon tessellation`() {
+        val density = androidx.compose.ui.unit.Density(2f)
+        val dir = androidx.compose.ui.unit.LayoutDirection.Ltr
+        // 96x96 circle button or 956x96 pill toolbar with 29dp (58px) corner -> exact rounded rect.
+        val pill = MornyeSquircleShape(androidx.compose.foundation.shape.CornerSize(29.dp))
+        val pillOutline = pill.createOutline(androidx.compose.ui.geometry.Size(956f, 96f), dir, density)
+        assertTrue(pillOutline is androidx.compose.ui.graphics.Outline.Rounded)
+        val circleOutline = pill.createOutline(androidx.compose.ui.geometry.Size(96f, 96f), dir, density)
+        assertTrue(circleOutline is androidx.compose.ui.graphics.Outline.Rounded)
+        assertTrue(squircleUsesRoundedOutline(58f, 956f, 96f))
+        assertTrue(squircleUsesRoundedOutline(58f, 96f, 96f))
+        // Larger panel (600x400 with 29dp=58px corner) keeps a continuous squircle path.
+        assertTrue(!squircleUsesRoundedOutline(58f, 600f, 400f))
     }
 
     @Test fun `iOS takes Mornye's colours with its own blue`() {

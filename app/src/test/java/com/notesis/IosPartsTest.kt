@@ -80,4 +80,14 @@ class IosPartsTest {
             assertFalse(glassFollowsPage(state, followsScroll = true, ink = GLASS_INK_LIVE, holdBackdrop = true))
         }
     }
+
+    @Test fun `small iOS frost runs inline and matches Android blur sigma conversion`() {
+        val d = IosGlass()
+        assertTrue(canInlineIosFrost(d.blur, d.frost))
+        assertTrue(canInlineIosFrost(0f, 6f))
+        assertFalse(canInlineIosFrost(0.6f, 3f))
+        assertFalse(canInlineIosFrost(0f, 14f))
+        assertEquals(0f, androidBlurSigma(0f), 0f)
+        assertEquals(0.57735f * 6f + 0.5f, androidBlurSigma(6f), 0.001f)
+    }
 }

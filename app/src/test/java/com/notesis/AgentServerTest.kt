@@ -257,24 +257,36 @@ class AgentServerTest {
     fun `curl, the way an agent's tools talk, gets its answer`() {
         val curl = runCatching { ProcessBuilder("curl", "--version").redirectErrorStream(true).start().also { it.waitFor() }.exitValue() }.getOrDefault(-1)
         assumeTrue("curl is not installed", curl == 0)
-        fun curl(vararg args: String): String {
-            val p = ProcessBuilder(listOf("curl", "-sS", "--max-time", "10", "--noproxy", "*", "-i") + args).redirectErrorStream(true).start()
-            val out = ByteArrayOutputStream()
-            p.inputStream.copyTo(out)
-            p.waitFor(15, TimeUnit.SECONDS)
-            return out.toString(Charsets.UTF_8)
+        // Pass JSON bodies through a temp file (--data-binary @file) so Windows
+        // command-line quoting never strips quotes out of JSON payloads while
+        // curl still knows Content-Length and sends Expect: 100-continue > 1 KB.
+        fun curlWithBody(body: String, vararg args: String): String {
+            val payload = java.io.File.createTempFile("notesis-curl-", ".json")
+            try {
+                payload.writeText(body, Charsets.UTF_8)
+                val p = ProcessBuilder(
+                    listOf("curl", "-sS", "--max-time", "10", "--noproxy", "*", "-i") +
+                        args + listOf("--data-binary", "@${payload.absolutePath}"),
+                ).redirectErrorStream(true).start()
+                val out = ByteArrayOutputStream()
+                p.inputStream.copyTo(out)
+                p.waitFor(15, TimeUnit.SECONDS)
+                return out.toString(Charsets.UTF_8)
+            } finally {
+                payload.delete()
+            }
         }
         val url = "http://127.0.0.1:$port/mcp"
-        val small = curl("-X", "POST", url, "-H", "Authorization: Bearer $token", "-H", "Content-Type: application/json", "-d", ping)
+        val small = curlWithBody(ping, "-X", "POST", url, "-H", "Authorization: Bearer $token", "-H", "Content-Type: application/json")
         assertTrue(small, small.startsWith("HTTP/1.1 200"))
         // Over a kilobyte curl asks "Expect: 100-continue" first.
         val padded = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"notesis_run\",\"arguments\":{\"commands\":[\"" +
             "x".repeat(3000) + "\"]}}}"
-        val big = curl("-X", "POST", url, "-H", "Authorization: Bearer $token", "-H", "Content-Type: application/json", "-d", padded)
+        val big = curlWithBody(padded, "-X", "POST", url, "-H", "Authorization: Bearer $token", "-H", "Content-Type: application/json")
         assertTrue(big, big.contains("200 OK") && big.contains("\"id\":5"))
-        val denied = curl("-X", "POST", url, "-d", ping)
+        val denied = curlWithBody(ping, "-X", "POST", url)
         assertTrue(denied, denied.startsWith("HTTP/1.1 401"))
-        val bigDenied = curl("-X", "POST", url, "-H", "Content-Type: application/json", "-d", padded)
+        val bigDenied = curlWithBody(padded, "-X", "POST", url, "-H", "Content-Type: application/json")
         assertTrue(bigDenied, bigDenied.contains("401"))
     }
 }

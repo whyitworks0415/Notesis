@@ -179,27 +179,71 @@ internal fun Modifier.mornyeGlass(
     val samples = m.clarity > 0.2f
     val sigma = mornyeBlurSigma(m.clarity)
     // Black at 8% (14% in the dark), 8 soft, 2 down (see [paneShadow]).
-    val base = (if (shadows) paneShadow(shape, 8.dp, 2.dp, Color.Black.copy(alpha = if (dark) 0.14f else 0.08f), amount) else this)
-        .drawBackdrop(
-        backdrop = backdrop,
-        shape = { shape },
-        effects = {
-            if (samples) {
-                blur(blurRadiusForSigma(sigma).dp.toPx() * amount)
-                // Its lens: refraction width 20 at depth 0.30, which its
-                // formula turns into an edge that travels about 24 points.
-                lens(
-                    refractionHeight = (20.dp.toPx() * amount).coerceAtMost(size.minDimension / 2f),
-                    refractionAmount = 24.dp.toPx() * amount,
-                    depthEffect = false,
-                    chromaticAberration = false,
+    val shadowed = if (shadows) paneShadow(shape, 8.dp, 2.dp, Color.Black.copy(alpha = if (dark) 0.14f else 0.08f), amount) else this
+    val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && samples) {
+        val blurDp = blurRadiusForSigma(sigma) * amount
+        val inlineFrost = canInlineIosFrost(0f, blurDp)
+        shadowed.drawBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@drawBackdrop
+                val cornerPx = cornerOf(shape, size, layoutDirection, this)
+                val blurPx = blurDp.dp.toPx()
+                val input = if (!inlineFrost && blurPx > 0f) {
+                    android.graphics.RenderEffect.createBlurEffect(
+                        blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP,
+                    )
+                } else null
+                renderEffect = iosSinglePassEffect(
+                    IosSinglePassParams(
+                        cornerRadius = cornerPx,
+                        bevel = (20.dp.toPx() * amount).coerceAtMost(size.minDimension / 2f),
+                        refract = 24.dp.toPx() * amount,
+                        dispersion = 0f,
+                        lightX = 0f,
+                        lightY = 1f,
+                        spec = 0f,
+                        rimEven = 0f,
+                        rimShadeAlpha = 0f,
+                        rimShadeWidth = 0f,
+                        saturation = 1f,
+                        edgeAbsorb = 0f,
+                        bodyShade = 0f,
+                        bodyColor = body,
+                        useClear = false,
+                        frostOpacity = 1f,
+                        frostSigma = if (inlineFrost) androidBlurSigma(blurPx) else 0f,
+                    ),
+                    input,
                 )
-            }
-        },
-        highlight = null,
-        shadow = null,
-        onDrawSurface = { drawRect(body) },
-    )
+            },
+            highlight = null,
+            shadow = null,
+            onDrawSurface = null,
+        )
+    } else {
+        shadowed.drawBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = {
+                if (samples) {
+                    blur(blurRadiusForSigma(sigma).dp.toPx() * amount)
+                    // Its lens: refraction width 20 at depth 0.30, which its
+                    // formula turns into an edge that travels about 24 points.
+                    lens(
+                        refractionHeight = (20.dp.toPx() * amount).coerceAtMost(size.minDimension / 2f),
+                        refractionAmount = 24.dp.toPx() * amount,
+                        depthEffect = false,
+                        chromaticAberration = false,
+                    )
+                }
+            },
+            highlight = null,
+            shadow = null,
+            onDrawSurface = { drawRect(body) },
+        )
+    }
     return if (rim && m.outlines) base.mornyeRim(shape, emphasized = panel, dark = dark, strength = amount) else base
 }
 
@@ -350,15 +394,48 @@ internal class MornyeSquircleShape(corner: CornerSize) : CornerBasedShape(corner
     private var lastR = Float.NaN
 
     private fun buildOutline(size: Size, topStart: Float): Outline {
-        val points = squirclePoints(size.width, size.height, topStart)
-        if (points.size < 16) return Outline.Rectangle(androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height))
-        val path = Path()
-        path.moveTo(points[0], points[1])
-        var i = 2
-        while (i < points.size) {
-            path.lineTo(points[i], points[i + 1])
-            i += 2
+        val w = size.width
+        val h = size.height
+        val maxCorner = minOf(w, h) / 2f
+        val rr = minOf(topStart, maxCorner)
+        if (!(rr >= 0.5f) || !(w > 0f) || !(h > 0f)) {
+            return Outline.Rectangle(androidx.compose.ui.geometry.Rect(0f, 0f, w, h))
         }
+        // When the corner reaches half the short side (circles, pills, toolbars),
+        // zone == rr and the L^n exponent is 2.0: an exact rounded rectangle that
+        // Skia renders natively on the GPU without polygon tessellation.
+        val zone = squircleReach(rr, w, h)
+        if (squircleUsesRoundedOutline(rr, w, h)) {
+            return Outline.Rounded(
+                androidx.compose.ui.geometry.RoundRect(0f, 0f, w, h, androidx.compose.ui.geometry.CornerRadius(rr, rr)),
+            )
+        }
+        // Two cubic Beziers per corner (8 cubics total instead of 100-324 line segments),
+        // matching the L^n superellipse at 0, 22.5, 45, 67.5 and 90 degrees with exact tangents.
+        val inv = 2.0 / squircleExponent(rr, zone)
+        val m = 0.5.pow(inv / 2.0).toFloat()
+        val uq = cos(PI / 8.0).pow(inv).toFloat()
+        val vq = sin(PI / 8.0).pow(inv).toFloat()
+        val k2 = (8f * uq - 4f - 4f * m) / 3f
+        val k1 = (8f * vq - 4f * m + 3f * k2) / 3f
+        val z = zone
+        val path = Path()
+        // Top-left corner: (0, z) -> (z*(1-m), z*(1-m)) -> (z, 0)
+        path.moveTo(0f, z)
+        path.cubicTo(0f, z * (1f - k1), z * (1f - (m + k2)), z * (1f - (m - k2)), z * (1f - m), z * (1f - m))
+        path.cubicTo(z * (1f - (m - k2)), z * (1f - (m + k2)), z * (1f - k1), 0f, z, 0f)
+        // Top edge + top-right corner
+        path.lineTo(w - z, 0f)
+        path.cubicTo(w - z * (1f - k1), 0f, w - z * (1f - (m - k2)), z * (1f - (m + k2)), w - z * (1f - m), z * (1f - m))
+        path.cubicTo(w - z * (1f - (m + k2)), z * (1f - (m - k2)), w, z * (1f - k1), w, z)
+        // Right edge + bottom-right corner
+        path.lineTo(w, h - z)
+        path.cubicTo(w, h - z * (1f - k1), w - z * (1f - (m + k2)), h - z * (1f - (m - k2)), w - z * (1f - m), h - z * (1f - m))
+        path.cubicTo(w - z * (1f - (m - k2)), h - z * (1f - (m + k2)), w - z * (1f - k1), h, w - z, h)
+        // Bottom edge + bottom-left corner
+        path.lineTo(z, h)
+        path.cubicTo(z * (1f - k1), h, z * (1f - (m - k2)), h - z * (1f - (m + k2)), z * (1f - m), h - z * (1f - m))
+        path.cubicTo(z * (1f - (m + k2)), h - z * (1f - (m - k2)), 0f, h - z * (1f - k1), 0f, h - z)
         path.close()
         return Outline.Generic(path)
     }
@@ -373,6 +450,12 @@ internal class MornyeSquircleShape(corner: CornerSize) : CornerBasedShape(corner
 /** How far a corner reaches along its edges for radius [r]: 1.528 r, held to half the short side. */
 internal fun squircleReach(r: Float, width: Float, height: Float): Float =
     minOf(r * (1f + 0.528f), minOf(width, height) / 2f)
+
+/** True when a squircle corner collapses to an exact circular arc (capsules, circles), eligible for GPU RRect. */
+internal fun squircleUsesRoundedOutline(r: Float, width: Float, height: Float): Boolean {
+    val rr = minOf(r, minOf(width, height) / 2f)
+    return rr >= 0.5f && width > 0f && height > 0f && squircleReach(rr, width, height) <= rr + 0.5f
+}
 
 /** The superellipse's exponent for radius [r] reaching [zone]: it passes through the circle's 45° point. */
 internal fun squircleExponent(r: Float, zone: Float): Float {

@@ -506,20 +506,31 @@ internal object StudyClock {
         p.edit().putString("alarms", list.toString()).putString("ringing", rung.toString()).apply()
     }
 
+    private val saveExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "notesis-clock-save").apply { isDaemon = true }
+    }
+
     private fun saveStudy() {
         flushStudy()
         val p = prefs ?: return
         unsavedMs = 0L
-        // Two months of days is plenty to look back on; older ones go.
-        val kept = days.entries.sortedByDescending { it.key }.take(KEPT_DAYS)
-        val json = JSONObject()
-        for ((day, ms) in kept) json.put(day, ms)
-        p.edit()
-            .putString("studyDays", json.toString())
-            .putLong("studyTotal", totalMs)
-            .putBoolean("manualRunning", manualRunning)
-            .putLong("manualWall", lastManualWall)
-            .apply()
+        // Snapshot cheaply on the UI thread, then sort/serialize JSON off-thread
+        // so the 15 s periodic study save never stutters active handwriting.
+        val entries = days.entries.map { it.key to it.value }
+        val total = totalMs
+        val running = manualRunning
+        val manualWall = lastManualWall
+        saveExecutor.execute {
+            val kept = entries.sortedByDescending { it.first }.take(KEPT_DAYS)
+            val json = JSONObject()
+            for ((day, ms) in kept) json.put(day, ms)
+            p.edit()
+                .putString("studyDays", json.toString())
+                .putLong("studyTotal", total)
+                .putBoolean("manualRunning", running)
+                .putLong("manualWall", manualWall)
+                .apply()
+        }
     }
 
     const val SECOND = 1_000L

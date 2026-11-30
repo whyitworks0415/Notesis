@@ -213,12 +213,308 @@ private fun lensShader(): android.graphics.RuntimeShader? {
         .also { if (it == null) sharedLensFailed = true else sharedLensShader = it }
 }
 
+/**
+ * Single-pass iOS glass shader: combines the clear layer, optional inline
+ * Gaussian frost blur (for small frost radii so zero offscreen blur/blend
+ * targets are needed), paraxial bevel refraction, saturation, edge absorption,
+ * body shade, body colour, rim shade hairline and rim specular light in one
+ * GPU pass over the backdrop.
+ */
+private const val LIQUID_IOS_AGSL = """
+uniform shader content;
+uniform float  margin;
+uniform float2 viewSize;
+uniform float  radius;
+uniform float  bevel;
+uniform float  refractPx;
+uniform float2 sampleLo;
+uniform float2 sampleHi;
+uniform float  dispersion;
+uniform float2 lightDir;
+uniform float  specStrength;
+uniform float  rimBandMax;
+uniform float  rimEven;
+uniform float  rimShadeAlpha;
+uniform float  rimShadeWidth;
+uniform float  satFactor;
+uniform float  edgeAbsorb;
+uniform float  bodyShade;
+uniform float4 bodyColor;
+uniform float  useClear;
+uniform float  frostOpacity;
+uniform float  frostSigma;
+
+float3 applyTone(float3 col, float slope) {
+    float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+    if (satFactor <= 1.0) {
+        col = mix(float3(lum), col, satFactor);
+    } else {
+        float satNow = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
+        float room = 1.0 - smoothstep(0.2, 0.85, satNow);
+        float hl = 1.0 - smoothstep(0.75, 0.98, lum);
+        float amount = 1.0 + (satFactor - 1.0) * mix(0.3, 1.0, room * hl);
+        col = clamp(mix(float3(lum), col, amount), float3(0.0), float3(1.0));
+    }
+    col = col * (1.0 - bodyShade) * (1.0 - edgeAbsorb * slope);
+    return clamp(col, float3(0.0), float3(1.0));
+}
+
+half4 main(float2 coord) {
+    float2 p = coord - float2(margin, margin);
+    if (p.x < 0.0 || p.y < 0.0 || p.x > viewSize.x || p.y > viewSize.y) {
+        return half4(0.0);
+    }
+    float2 halfSize = viewSize * 0.5;
+    float2 q0 = p - halfSize;
+    float2 a0 = abs(q0) - halfSize + radius;
+    float2 ext = max(a0, float2(0.0));
+    float extLen = length(ext);
+    float d = extLen + min(max(a0.x, a0.y), 0.0) - radius;
+    float cov = clamp(0.5 - d / 1.5, 0.0, 1.0);
+    if (cov <= 0.004) {
+        return half4(0.0);
+    }
+
+    float bandW = clamp(bevel * 0.3, 2.0, rimBandMax);
+    float edgeReach = max(max(bevel, 1.0), max(3.0 + bandW, rimShadeWidth + 1.5));
+    bool inner = -d > edgeReach;
+    float2 n = float2(0.0, -1.0);
+    float slope = 0.0;
+    if (!inner) {
+        // Exact analytical gradient of the rounded-box SDF (avoids 4 finite-difference calls).
+        float2 sgn = float2(q0.x < 0.0 ? -1.0 : 1.0, q0.y < 0.0 ? -1.0 : 1.0);
+        if (extLen > 0.0001) {
+            n = sgn * (ext / extLen);
+        } else {
+            n = a0.x > a0.y ? float2(sgn.x, 0.0) : float2(0.0, sgn.y);
+        }
+        float t = clamp(-d / max(bevel, 1.0), 0.0, 1.0);
+        float edge = 1.0 - t;
+        slope = edge * edge;
+    }
+
+    float2 offset = n * (-slope * refractPx);
+    float2 cG = clamp(coord + offset, sampleLo, sampleHi);
+    float3 centerSample = content.eval(cG).rgb;
+
+    float3 clearCol = centerSample;
+    if (useClear > 0.5 && !inner && dispersion > 0.0001) {
+        float2 cR = clamp(coord + offset * (1.0 - dispersion * slope), sampleLo, sampleHi);
+        float2 cB = clamp(coord + offset * (1.0 + dispersion * slope), sampleLo, sampleHi);
+        clearCol = float3(content.eval(cR).r, centerSample.g, content.eval(cB).b);
+    }
+
+    float3 glassPremul = float3(0.0);
+    float  glassA = 0.0;
+    if (frostOpacity > 0.001) {
+        float3 frostCol = centerSample;
+        if (frostSigma > 0.01) {
+            // 9-tap isotropic bilinear Gaussian disk (center + 4 inner diagonals + 4 outer axial).
+            float a = frostSigma * 0.68;
+            float b = frostSigma * 1.68;
+            float3 innerSum =
+                content.eval(clamp(cG + float2( a,  a), sampleLo, sampleHi)).rgb +
+                content.eval(clamp(cG + float2(-a,  a), sampleLo, sampleHi)).rgb +
+                content.eval(clamp(cG + float2( a, -a), sampleLo, sampleHi)).rgb +
+                content.eval(clamp(cG + float2(-a, -a), sampleLo, sampleHi)).rgb;
+            float3 outerSum =
+                content.eval(clamp(cG + float2( b, 0.0), sampleLo, sampleHi)).rgb +
+                content.eval(clamp(cG + float2(-b, 0.0), sampleLo, sampleHi)).rgb +
+                content.eval(clamp(cG + float2(0.0,  b), sampleLo, sampleHi)).rgb +
+                content.eval(clamp(cG + float2(0.0, -b), sampleLo, sampleHi)).rgb;
+            frostCol = centerSample * 0.20 + innerSum * 0.115 + outerSum * 0.085;
+        }
+        if (useClear > 0.5) {
+            glassPremul = applyTone(mix(clearCol, frostCol, frostOpacity), slope);
+            glassA = 1.0;
+        } else {
+            glassPremul = applyTone(frostCol, slope) * frostOpacity;
+            glassA = frostOpacity;
+        }
+    } else if (useClear > 0.5) {
+        glassPremul = applyTone(clearCol, slope);
+        glassA = 1.0;
+    }
+
+    // SRC_OVER body tint over the glass layers.
+    float3 premul = bodyColor.rgb * bodyColor.a + glassPremul * (1.0 - bodyColor.a);
+    float  alpha  = bodyColor.a + glassA * (1.0 - bodyColor.a);
+
+    if (!inner) {
+        // SRC_OVER dark hairline just inside the outline (matches rimShade).
+        if (rimShadeAlpha > 0.001 && rimShadeWidth > 0.01) {
+            float halfW = max(rimShadeWidth * 0.5, 0.5);
+            float shadeBand = clamp(1.0 - abs(d + halfW) / halfW, 0.0, 1.0);
+            float sa = rimShadeAlpha * shadeBand;
+            premul *= (1.0 - sa);
+            alpha = sa + alpha * (1.0 - sa);
+        }
+        // SRC_OVER Apple-style specular rim light + soft top-bevel liquid sheen.
+        if (specStrength > 0.001) {
+            float facing = dot(n, -lightDir);
+            float lobeF = pow(max(facing, 0.0), 4.5);
+            float lobeB = pow(max(-facing, 0.0), 4.5);
+            float glowIn = clamp((-d - 1.0) / 2.0, 0.0, 1.0);
+            float glow = glowIn * pow(clamp(1.0 - (-d - 3.0) / bandW, 0.0, 1.0), 1.5);
+            float hair = clamp(1.0 - abs(d + 1.0) / 2.0, 0.0, 1.0);
+            float lobes = mix(lobeF + lobeB, 1.0, rimEven);
+            float bevelSheen = glow * 0.055 * smoothstep(0.0, 0.85, facing) * (1.0 - rimEven * 0.5);
+            float spec = clamp((hair * 0.72 * lobes + glow * 0.11 * mix(lobeF, 0.5, rimEven) + bevelSheen) * specStrength, 0.0, 1.0);
+            premul = float3(spec) + premul * (1.0 - spec);
+            alpha = spec + alpha * (1.0 - spec);
+        }
+    }
+
+    return half4(half3(premul * cov), half(alpha * cov));
+}
+"""
+
+/** Android RenderEffect.createBlurEffect's radius-to-sigma conversion (SkBlurMask::ConvertRadiusToSigma). */
+internal fun androidBlurSigma(radiusPx: Float): Float =
+    if (radiusPx > 0f) 0.57735f * radiusPx + 0.5f else 0f
+
+/** Small iOS frost blurs (with no clear-layer blur) run inline in one shader pass without extra FBOs. */
+internal fun canInlineIosFrost(blurDp: Float, frostDp: Float): Boolean =
+    blurDp <= 0.01f && frostDp <= 6f
+
+private var sharedIosLensShader: Any? = null
+private var sharedIosLensFailed = false
+
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun iosLensShader(): android.graphics.RuntimeShader? {
+    (sharedIosLensShader as? android.graphics.RuntimeShader)?.let { return it }
+    if (sharedIosLensFailed) return null
+    return runCatching { android.graphics.RuntimeShader(LIQUID_IOS_AGSL) }.getOrNull()
+        .also { if (it == null) sharedIosLensFailed = true else sharedIosLensShader = it }
+}
+
+internal data class IosSinglePassParams(
+    val cornerRadius: Float,
+    val bevel: Float,
+    val refract: Float,
+    val dispersion: Float,
+    val lightX: Float,
+    val lightY: Float,
+    val spec: Float,
+    val rimEven: Float,
+    val rimShadeAlpha: Float,
+    val rimShadeWidth: Float,
+    val saturation: Float,
+    val edgeAbsorb: Float,
+    val bodyShade: Float,
+    val bodyColor: androidx.compose.ui.graphics.Color,
+    val useClear: Boolean,
+    val frostOpacity: Float,
+    val frostSigma: Float,
+)
+
+private data class IosSinglePassKey(val w: Int, val h: Int, val pad: Int, val p: IosSinglePassParams)
+
+private val iosEffectCache = object : LinkedHashMap<IosSinglePassKey, RenderEffect>(24, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<IosSinglePassKey, RenderEffect>?) = size > 24
+}
+
+/** Single-pass iOS lens effect over [input] (raw backdrop if null); null below API 33 or invalid size. */
+internal fun BackdropEffectScope.iosSinglePassEffect(p: IosSinglePassParams, input: RenderEffect?): RenderEffect? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+    val w = size.width
+    val h = size.height
+    if (!(w > 1f) || !(h > 1f)) return null
+    val cacheKey = if (input == null) IosSinglePassKey(w.toInt(), h.toInt(), padding.toInt(), p) else null
+    if (cacheKey != null) {
+        synchronized(iosEffectCache) { iosEffectCache[cacheKey] }?.let { return it }
+    }
+    val short = min(w, h)
+    val refract = min(p.refract, 0.5f * short)
+    val r = p.cornerRadius.coerceIn(0f, short / 2f)
+    val lightLen = sqrt(p.lightX * p.lightX + p.lightY * p.lightY).takeIf { it > 1e-4f } ?: 1f
+    val shader = iosLensShader()?.apply {
+        setFloatUniform("margin", padding)
+        setFloatUniform("viewSize", w, h)
+        setFloatUniform("radius", r)
+        setFloatUniform("bevel", p.bevel)
+        setFloatUniform("refractPx", refract)
+        setFloatUniform("sampleLo", 0f, 0f)
+        setFloatUniform("sampleHi", w + 2f * padding - 1f, h + 2f * padding - 1f)
+        setFloatUniform("dispersion", p.dispersion.coerceIn(0f, 0.9f))
+        setFloatUniform("lightDir", p.lightX / lightLen, p.lightY / lightLen)
+        setFloatUniform("specStrength", p.spec)
+        setFloatUniform("rimBandMax", 6f)
+        setFloatUniform("rimEven", p.rimEven.coerceIn(0f, 1f))
+        setFloatUniform("rimShadeAlpha", p.rimShadeAlpha.coerceIn(0f, 1f))
+        setFloatUniform("rimShadeWidth", p.rimShadeWidth.coerceAtLeast(0f))
+        setFloatUniform("satFactor", p.saturation)
+        setFloatUniform("edgeAbsorb", p.edgeAbsorb)
+        setFloatUniform("bodyShade", p.bodyShade)
+        setFloatUniform("bodyColor", p.bodyColor.red, p.bodyColor.green, p.bodyColor.blue, p.bodyColor.alpha)
+        setFloatUniform("useClear", if (p.useClear) 1f else 0f)
+        setFloatUniform("frostOpacity", p.frostOpacity.coerceIn(0f, 1f))
+        setFloatUniform("frostSigma", p.frostSigma.coerceAtLeast(0f))
+    } ?: return null
+    val lens = RenderEffect.createRuntimeShaderEffect(shader, "content")
+    if (cacheKey != null) {
+        synchronized(iosEffectCache) { iosEffectCache[cacheKey] = lens }
+    }
+    return if (input != null) RenderEffect.createChainEffect(lens, input) else lens
+}
+
 /** Builds the lens's program ahead of its first pane; nothing below Android 13. */
 internal fun prewarmLiquidLens() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
     rimShader()
-    val shader = lensShader() ?: return
-    runCatching { warmLensOnGpu(shader) }
+    val iosShader = iosLensShader()
+    val shader = lensShader()
+    if (iosShader != null) runCatching { warmSingleShaderOnGpu(iosShader) }
+    if (shader != null) runCatching { warmLensOnGpu(shader) }
+}
+
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun warmSingleShaderOnGpu(shader: android.graphics.RuntimeShader) {
+    val side = 8
+    val reader = android.media.ImageReader.newInstance(side, side, android.graphics.PixelFormat.RGBA_8888, 1,
+        android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or android.hardware.HardwareBuffer.USAGE_GPU_COLOR_OUTPUT)
+    val renderer = android.graphics.HardwareRenderer()
+    val main = android.os.Handler(android.os.Looper.getMainLooper())
+    var finished = false
+    fun finish() {
+        if (finished) return
+        finished = true
+        runCatching { renderer.destroy() }
+        runCatching { reader.close() }
+    }
+    try {
+        shader.setFloatUniform("viewSize", side.toFloat(), side.toFloat())
+        shader.setFloatUniform("sampleHi", (side - 1).toFloat(), (side - 1).toFloat())
+        shader.setFloatUniform("lightDir", 0f, 1f)
+        shader.setFloatUniform("rimBandMax", 6f)
+        shader.setFloatUniform("satFactor", 1f)
+        shader.setFloatUniform("useClear", 1f)
+        shader.setFloatUniform("frostOpacity", 0.58f)
+        shader.setFloatUniform("frostSigma", 4f)
+        val glass = android.graphics.RenderNode("notesis-ios-lens-warm").apply {
+            setPosition(0, 0, side, side)
+            setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "content"))
+            val canvas = beginRecording()
+            canvas.drawColor(android.graphics.Color.WHITE)
+            endRecording()
+        }
+        val root = android.graphics.RenderNode("notesis-ios-lens-warm-root").apply {
+            setPosition(0, 0, side, side)
+            val canvas = beginRecording()
+            canvas.drawRenderNode(glass)
+            endRecording()
+        }
+        reader.setOnImageAvailableListener({ r ->
+            runCatching { r.acquireLatestImage()?.close() }
+            finish()
+        }, main)
+        renderer.setContentRoot(root)
+        renderer.setSurface(reader.surface)
+        renderer.createRenderRequest().syncAndDraw()
+        main.postDelayed({ finish() }, 3_000L)
+    } catch (_: Throwable) {
+        finish()
+    }
 }
 
 /**
