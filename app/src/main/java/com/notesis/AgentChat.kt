@@ -101,9 +101,10 @@ internal val ASK_HELPER_SCRIPT = """
 #   ask sessions AGENT                     one conversation a line: id, when, title
 cd "${'$'}HOME"
 N="${'$'}HOME/.notesis"
+# Antigravity CLI lives in ~/.local/bin, which a script run from Termux does not have on its path.
+export PATH="${'$'}HOME/.local/bin:${'$'}PATH"
 list() {
   case "${'$'}1" in
-    gemini) gemini --list-sessions 2>&1 | node "${'$'}N/sessions.js" gemini ;;
     opencode) opencode session list --format json 2>/dev/null | node "${'$'}N/sessions.js" opencode ;;
     *) node "${'$'}N/sessions.js" "${'$'}1" </dev/null ;;
   esac
@@ -127,12 +128,9 @@ case "${'$'}agent" in
       resume) codex exec --skip-git-repo-check resume "${'$'}id" "${'$'}prompt" ;;
       *) codex exec --skip-git-repo-check "${'$'}prompt" ;;
     esac 2> >(show) | node "${'$'}N/stream.js" raw "${'$'}req" ;;
-  gemini)
-    case "${'$'}how" in
-      continue) gemini --resume latest -p "${'$'}prompt" ;;
-      resume) gemini --resume "${'$'}id" -p "${'$'}prompt" ;;
-      *) gemini -p "${'$'}prompt" ;;
-    esac 2> >(show) | node "${'$'}N/stream.js" raw "${'$'}req" ;;
+  agy)
+    # Each request on its own: going on with an earlier conversation from here is not set up for it yet.
+    agy -p "${'$'}prompt" 2> >(show) | node "${'$'}N/stream.js" raw "${'$'}req" ;;
   opencode)
     case "${'$'}how" in
       continue) opencode run --continue "${'$'}prompt" ;;
@@ -150,7 +148,7 @@ exit ${'$'}status
 
 /**
  * Lists an agent's earlier conversations from where each keeps them (Claude
- * Code and Codex: their own files; Gemini CLI and OpenCode: their own list,
+ * Code and Codex: their own files; OpenCode: its own list,
  * read from standard input), newest first, as "id TAB when TAB title".
  */
 internal val SESSIONS_SCRIPT = """
@@ -203,11 +201,6 @@ if (agent === "claude") {
   let list = [];
   try { list = JSON.parse(input()); } catch (e) {}
   for (const s of Array.isArray(list) ? list : []) out.push([s.id, s.updated || (s.time && s.time.updated) || 0, s.title]);
-} else if (agent === "gemini") {
-  for (const line of input().split("\n")) {
-    const m = line.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
-    if (m) out.push([m[0], 0, line.replace(m[0], "").replace(/[\[\]()]/g, " ")]);
-  }
 }
 out.sort((a, b) => b[1] - a[1]);
 for (const [id, at, title] of out.slice(0, 40)) {
@@ -406,7 +399,7 @@ internal val SIDEBAR_COMMANDS = linkedMapOf(
     "new" to "a new conversation in its own tab",
     "close" to "close this tab",
     "clear" to "empty this tab and start its conversation afresh",
-    "agent" to "/agent claude|codex|gemini|opencode: who answers in this tab",
+    "agent" to "/agent claude|codex|agy|opencode: who answers in this tab",
     "sessions" to "the agent's earlier conversations, to carry one on here",
     "stop" to "stop waiting for the answer",
     "help" to "these commands",

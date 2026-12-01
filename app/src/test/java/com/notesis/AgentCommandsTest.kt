@@ -472,7 +472,7 @@ class AgentCommandsTest {
         val words = agentAskArguments(AgentCli.CLAUDE, carryOn = true, request = 42)
         assertEquals(listOf("login", "debian", "--", "bash", ASK_HELPER, "claude", "42", "continue"), words)
         assertTrue(words.none { it.contains(' ') })
-        assertEquals(listOf("login", "debian", "--", "bash", ASK_HELPER, "gemini", "7"), agentAskArguments(AgentCli.GEMINI, carryOn = false, request = 7))
+        assertEquals(listOf("login", "debian", "--", "bash", ASK_HELPER, "agy", "7"), agentAskArguments(AgentCli.ANTIGRAVITY, carryOn = false, request = 7))
         // An earlier conversation picked from the list goes by its id, as one word; anything else is refused.
         assertEquals(listOf("login", "debian", "--", "bash", ASK_HELPER, "codex", "9", "resume", "019a-77f2.b_c"),
             agentAskArguments(AgentCli.CODEX, carryOn = true, resumeId = "019a-77f2.b_c", request = 9))

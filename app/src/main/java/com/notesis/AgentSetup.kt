@@ -16,15 +16,27 @@ package com.notesis
 
 internal const val TERMUX_PACKAGE = "com.termux"
 
-/** Where Termux is got from: its own releases; the copy in the Play store is old and no longer kept up. */
-internal const val TERMUX_DOWNLOAD = "https://f-droid.org/packages/com.termux/"
+/** Google's installer for Antigravity CLI (agy), for macOS and Linux. */
+internal const val ANTIGRAVITY_INSTALL = "https://antigravity.google/cli/install.sh"
 
-/** An agent the setup can install, its npm package, and how it is told about the Notesis bridge. */
+/**
+ * Where Termux is got from: its own releases on GitHub, the APK built and
+ * signed by the Termux project. The copy in the Play store is old and no
+ * longer kept up; F-Droid's is signed with another key, so the two cannot
+ * update each other, and the GitHub one is what the project points to first.
+ */
+internal const val TERMUX_DOWNLOAD = "https://github.com/termux/termux-app/releases/latest"
+
+/**
+ * An agent the setup can install, its npm package (empty for one installed by
+ * its own script), and how it is told about the Notesis bridge.
+ */
 internal enum class AgentCli(val label: String, val npm: String, val command: String, /** Its instructions file, from the home folder. */ val guide: String) {
     CLAUDE("Claude Code", "@anthropic-ai/claude-code", "claude", ".claude/CLAUDE.md"),
     CODEX("Codex", "@openai/codex", "codex", ".codex/AGENTS.md"),
     OPENCODE("OpenCode", "opencode-ai", "opencode", ".config/opencode/AGENTS.md"),
-    GEMINI("Gemini CLI", "@google/gemini-cli", "gemini", ".gemini/GEMINI.md"),
+    // Google's agent CLI in place of Gemini CLI: not on npm, it installs itself into ~/.local/bin.
+    ANTIGRAVITY("Antigravity CLI", "", "agy", ".gemini/GEMINI.md"),
 }
 
 /**
@@ -83,7 +95,10 @@ internal fun termuxSetupScript(agents: Set<AgentCli>, url: String, token: String
         appendLine("FREE_KB=\$(df -Pk \"\$HOME\" | awk 'NR==2{print \$4}')")
         appendLine("if [ \"\${FREE_KB:-0}\" -lt 1000000 ]; then echo \"Notesis: only \$((\${FREE_KB:-0}/1024)) MB free. The agents are large; if an install fails, free some space and run this again.\"; fi")
         appendLine("apt-get update")
-        appendLine("apt-get install -y nodejs npm ca-certificates git")
+        appendLine("apt-get install -y nodejs npm ca-certificates git curl")
+        // Antigravity CLI installs itself in ~/.local/bin: on the path here and in every later session.
+        appendLine("export PATH=\"\$HOME/.local/bin:\$PATH\"")
+        appendLine("grep -q '.local/bin' \"\$HOME/.bashrc\" 2>/dev/null || echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> \"\$HOME/.bashrc\"")
         appendLine("printf '%s' '$url' > \"\$HOME/.notesis/url\"")
         appendLine("( umask 077; printf '%s' '$token' > \"\$HOME/.notesis/token\" )")
         appendLine("cat > \"\$HOME/.notesis/notesis-mcp.js\" <<'NOTESIS_BRIDGE'")
@@ -101,11 +116,9 @@ internal fun termuxSetupScript(agents: Set<AgentCli>, url: String, token: String
         appendLine("FAILED=''")
         for (agent in chosen) {
             appendLine("echo \"Notesis: installing ${agent.label}…\"")
-            // Gemini CLI wants Node 20 or newer, and Debian's own is older: fetch a newer one for it if need be.
-            val prepare = if (agent == AgentCli.GEMINI)
-                "[ \"\$(node -p 'process.versions.node.split(\".\")[0]')\" -ge 20 ] || { echo 'Notesis: Gemini CLI needs Node 20 or newer; getting it…'; npm install -g n && n 20 && hash -r; } && "
-                else ""
-            appendLine("if ${prepare}npm install -g ${agent.npm} && command -v ${agent.command} >/dev/null 2>&1; then")
+            // Antigravity CLI comes from Google's own install script, not npm; running it again updates it.
+            val install = if (agent.npm.isEmpty()) "curl -fsSL $ANTIGRAVITY_INSTALL | bash" else "npm install -g ${agent.npm}"
+            appendLine("if $install && command -v ${agent.command} >/dev/null 2>&1; then")
             when (agent) {
                 AgentCli.CLAUDE -> {
                     appendLine("  claude mcp remove --scope user notesis >/dev/null 2>&1 || true")
@@ -117,12 +130,13 @@ internal fun termuxSetupScript(agents: Set<AgentCli>, url: String, token: String
                     appendLine("    printf '\\n[mcp_servers.notesis]\\ncommand = \"node\"\\nargs = [\"%s\"]\\n' \"\$BRIDGE\" >> \"\$HOME/.codex/config.toml\"")
                     appendLine("  fi")
                 }
-                AgentCli.GEMINI -> {
+                AgentCli.ANTIGRAVITY -> {
+                    // Its MCP servers, for every folder: ~/.gemini/config/mcp_config.json, under mcpServers.
                     appendLine("  node -e 'const fs=require(\"fs\"),path=require(\"path\"),p=process.argv[1];let c={};" +
                         "try{c=JSON.parse(fs.readFileSync(p,\"utf8\"))}catch(e){}c.mcpServers=c.mcpServers||{};" +
-                        "c.mcpServers.notesis={command:\"node\",args:[process.argv[2]],trust:true};" +
+                        "c.mcpServers.notesis={command:\"node\",args:[process.argv[2]]};" +
                         "fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,JSON.stringify(c,null,2)+\"\\n\")' " +
-                        "\"\$HOME/.gemini/settings.json\" \"\$BRIDGE\" || FAILED=\"\$FAILED ${agent.label}(connect)\"")
+                        "\"\$HOME/.gemini/config/mcp_config.json\" \"\$BRIDGE\" || FAILED=\"\$FAILED ${agent.label}(connect)\"")
                 }
                 AgentCli.OPENCODE -> {
                     appendLine("  node -e 'const fs=require(\"fs\"),path=require(\"path\"),p=process.argv[1];let c={};" +

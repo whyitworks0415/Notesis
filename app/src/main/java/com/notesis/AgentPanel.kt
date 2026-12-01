@@ -271,8 +271,8 @@ private fun AgentsOnThisTablet(url: String, token: String) {
     var agents by remember { mutableStateOf(setOf(AgentCli.CLAUDE)) }
     PanelSectionHeader("On this tablet")
     Text(
-        "Claude Code, Codex, OpenCode and Gemini CLI run in Termux, a separate app, in Debian: Android does not let an app run programs it downloads. " +
-            "The setup script installs them there and connects them to your notes.",
+        "Claude Code, Codex, OpenCode and Antigravity CLI run in Termux, a separate app, in Debian: Android does not let an app run programs it downloads. " +
+            "The setup script installs them there and connects them to your notes. Get Termux from its GitHub releases (the arm64-v8a APK).",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Ui.Space.xs)) {
@@ -289,7 +289,7 @@ private fun AgentsOnThisTablet(url: String, token: String) {
         if (termux == null) {
             TextButton(onClick = {
                 runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(TERMUX_DOWNLOAD))) }
-            }) { Text("Get Termux") }
+            }) { Text("Get Termux from GitHub") }
         }
         TextButton(enabled = agents.isNotEmpty(), onClick = {
             runCatching {

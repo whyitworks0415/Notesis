@@ -1776,7 +1776,6 @@ Erase the ink in an area of page {1} of “{0}”	“{0}”의 {1}쪽 일부 영
 Undo the last change	마지막 변경을 되돌림
 Read: {0}	읽기: {0}
 Not a command: {0}	명령이 아님: {0}
-Claude Code, Codex, OpenCode and Gemini CLI run in Termux, a separate app, in Debian: Android does not let an app run programs it downloads. The setup script installs them there and connects them to your notes.	Claude Code, Codex, OpenCode, Gemini CLI는 별도 앱인 Termux 안의 Debian에서 돌아갑니다. Android는 앱이 내려받은 프로그램을 직접 실행하지 못하게 하기 때문입니다. 설정 스크립트가 거기에 설치하고 노트에 연결합니다.
 1. Copy the setup script, then open Termux.\n2. Paste it, press Enter and wait until it says done.\n3. In a new Termux session, type notesis-agents, then the agent's name.	1. 설정 스크립트를 복사하고 Termux를 여세요.\n2. 붙여 넣고 Enter를 누른 뒤 done이 나올 때까지 기다리세요.\n3. 새 Termux 세션에서 notesis-agents를 입력하고 에이전트 이름을 입력하세요.
 Get Termux	Termux 받기
 Copy setup script	설정 스크립트 복사
@@ -1884,7 +1883,6 @@ passed to the agent as its own command	Agent의 자체 명령으로 전달
 a new conversation in its own tab	새 탭에서 새 대화
 close this tab	이 탭 닫기
 empty this tab and start its conversation afresh	이 탭을 비우고 대화를 새로 시작
-/agent claude|codex|gemini|opencode: who answers in this tab	/agent claude|codex|gemini|opencode: 이 탭에서 답할 Agent
 the agent's earlier conversations, to carry one on here	Agent의 이전 대화 (골라서 여기서 이어 가기)
 stop waiting for the answer	답 기다리기 그만두기
 these commands	이 명령 목록
@@ -2163,3 +2161,6 @@ Side shade	옆면 그늘
 How dark the edges the light runs past are: with the light from the top, the left and right. 0 for none.	빛이 스쳐 지나가는 테두리가 얼마나 어두운지입니다. 빛이 위에서 오면 왼쪽과 오른쪽입니다. 0이면 그늘이 없습니다.
 Light spread	빛 퍼짐
 How far round the edge the light and the shade reach: low, a narrow bright patch; high, most of the edge.	빛과 그늘이 테두리를 따라 얼마나 넓게 퍼지는지입니다. 낮으면 좁고 밝은 한 점, 높으면 테두리 대부분입니다.
+Claude Code, Codex, OpenCode and Antigravity CLI run in Termux, a separate app, in Debian: Android does not let an app run programs it downloads. The setup script installs them there and connects them to your notes. Get Termux from its GitHub releases (the arm64-v8a APK).	Claude Code, Codex, OpenCode, Antigravity CLI는 별도 앱인 Termux 안의 Debian에서 돌아갑니다. Android는 앱이 내려받은 프로그램을 직접 실행하지 못하게 하기 때문입니다. 설정 스크립트가 거기에 설치하고 노트에 연결합니다. Termux는 GitHub 릴리스에서 받으세요(arm64-v8a APK).
+/agent claude|codex|agy|opencode: who answers in this tab	/agent claude|codex|agy|opencode: 이 탭에서 답할 Agent
+Get Termux from GitHub	GitHub에서 Termux 받기

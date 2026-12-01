@@ -77,8 +77,9 @@ class AgentSetupTest {
             stub("claude", "")
             stub("codex", "")
             stub("opencode", "")
-            stub("gemini", "")
-            // Node 20 or newer is there already in this run; the fetching of a newer one is for a tablet.
+            stub("agy", "")
+            // Antigravity CLI's installer: fetched with curl, its script run by bash (nothing here).
+            stub("curl", "")
 
             // proot-distro: install makes the folder; login runs what follows "--" here, with the same input.
             stub("proot-distro", """
@@ -108,7 +109,9 @@ class AgentSetupTest {
             val calls = log.readLines()
             assertEquals(1, calls.count { it == "proot-distro install debian" })
             assertTrue(calls.contains("pkg install -y proot-distro"))
-            for (npm in listOf("@anthropic-ai/claude-code", "@openai/codex", "opencode-ai", "@google/gemini-cli")) assertEquals(npm, 2, calls.count { it == "npm install -g $npm" })
+            for (npm in listOf("@anthropic-ai/claude-code", "@openai/codex", "opencode-ai")) assertEquals(npm, 2, calls.count { it == "npm install -g $npm" })
+            // Antigravity CLI from Google's own installer, not npm.
+            assertEquals(2, calls.count { it == "curl -fsSL $ANTIGRAVITY_INSTALL" })
             val bridgePath = File(home, ".notesis/notesis-mcp.js").path
             assertTrue(calls.contains("claude mcp add --scope user notesis -- node $bridgePath"))
             assertEquals(bridge.trimEnd('\n') + "\n", File(home, ".notesis/notesis-mcp.js").readText())
@@ -119,9 +122,10 @@ class AgentSetupTest {
             val codex = File(home, ".codex/config.toml").readText()
             assertEquals(1, Regex("\\[mcp_servers.notesis]").findAll(codex).count())
             assertTrue(codex.contains("args = [\"$bridgePath\"]"))
-            val gemini = JSONObject(File(home, ".gemini/settings.json").readText()).getJSONObject("mcpServers").getJSONObject("notesis")
-            assertEquals("node", gemini.getString("command"))
-            assertEquals(bridgePath, gemini.getJSONArray("args").getString(0))
+            val agy = JSONObject(File(home, ".gemini/config/mcp_config.json").readText()).getJSONObject("mcpServers").getJSONObject("notesis")
+            assertEquals("node", agy.getString("command"))
+            assertEquals(bridgePath, agy.getJSONArray("args").getString(0))
+            assertEquals(1, File(home, ".bashrc").readLines().count { it.contains(".local/bin") })
             val opencode = JSONObject(File(home, ".config/opencode/opencode.json").readText()).getJSONObject("mcp").getJSONObject("notesis")
             assertEquals("local", opencode.getString("type"))
             assertEquals(bridgePath, opencode.getJSONArray("command").getString(1))
@@ -137,7 +141,6 @@ class AgentSetupTest {
             assertEquals(1, File(home, ".termux/termux.properties").readLines().count { it == "allow-external-apps = true" })
             assertEquals(ASK_HELPER_SCRIPT + "\n", File(home, ".notesis/ask").readText())
             assertEquals(STREAM_SCRIPT + "\n", File(home, ".notesis/stream.js").readText())
-            assertTrue(JSONObject(File(home, ".gemini/settings.json").readText()).getJSONObject("mcpServers").getJSONObject("notesis").getBoolean("trust"))
             // The helper hands the request to the agent as one word, whatever is in it.
             val asked = ProcessBuilder("bash", File(home, ".notesis/ask").path, "claude", "7", "continue").redirectErrorStream(true)
             asked.environment().apply { put("HOME", home.path); put("PATH", bin.path + ":" + get("PATH")) }
@@ -158,9 +161,9 @@ class AgentSetupTest {
             }
             helper("codex", "8", "resume", "019a-77f2", input = "Go on")
             assertEquals("codex exec --skip-git-repo-check resume 019a-77f2 Go on", log.readLines().last())
-            helper("gemini", "9", "continue", input = "More")
-            // After the answer, the helper lists the conversations to say which one it was.
-            assertEquals(listOf("gemini --resume latest -p More", "gemini --list-sessions"), log.readLines().takeLast(2))
+            helper("agy", "9", "continue", input = "More")
+            // Antigravity CLI is asked each request on its own.
+            assertEquals("agy -p More", log.readLines().last())
             // A shell line runs as typed, its output the answer.
             assertEquals("hello", helper("shell", "10", input = "echo hello").trim())
             val projects = File(home, ".claude/projects/" + home.path.replace(Regex("[^A-Za-z0-9]"), "-")).apply { mkdirs() }
