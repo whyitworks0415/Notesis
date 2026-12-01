@@ -29,4 +29,31 @@ class SkinSettingsRoleTest {
         assertEquals(28f, roundTripped.forRole(ChromeRole.POPUP).blur, 0.01f)
         assertEquals(8f, roundTripped.forRole(ChromeRole.BUTTON).blur, 0.01f)
     }
+
+    @Test
+    fun `a sidebar is glass only once its own blur or frost is set`() {
+        val base = SkinSettings()
+        assertEquals(false, base.hasOwnGlass(ChromeRole.SIDEBAR))
+        assertEquals(true, base.withRole(ChromeRole.SIDEBAR, blurOverride = 6f).hasOwnGlass(ChromeRole.SIDEBAR))
+        assertEquals(true, base.withRole(ChromeRole.SIDEBAR, frostOverride = 0.4f).hasOwnGlass(ChromeRole.SIDEBAR))
+        // The popup's own blur reaches the look it is drawn with, in every style.
+        val popup = base.withRole(ChromeRole.POPUP, blurOverride = 12f).forRole(ChromeRole.POPUP)
+        assertEquals(12f, popup.blur, 0.01f)
+        val ios = base.copy(liquidStyle = LiquidStyle.IOS).withRole(ChromeRole.POPUP, blurOverride = 5f).forRole(ChromeRole.POPUP)
+        assertEquals(5f, ios.ios.blur, 0.01f)
+    }
+
+    @Test
+    fun `the iOS rim's light and shade are kept and spread as set`() {
+        val tuned = IosGlass(sideShade = 1.7f, rimSpread = 0.9f, lightAngle = 0f)
+        val back = IosGlass.fromJson(org.json.JSONObject(tuned.toJson().toString()))
+        assertEquals(1.7f, back.sideShade, 0.001f)
+        assertEquals(0.9f, back.rimSpread, 0.001f)
+        // Saved before these existed: light on the top and bottom, the sides in shade.
+        val old = org.json.JSONObject(IosGlass().toJson().toString()).apply { remove("sideShade"); remove("rimSpread") }
+        assertEquals(IosGlass().sideShade, IosGlass.fromJson(old).sideShade, 0.001f)
+        assertEquals(90f, IosGlass().lightAngle, 0.001f)
+        // A wider spread is a lower power: the light falls off more slowly round the edge.
+        assert(rimLobePower(1f) < rimLobePower(0.45f) && rimLobePower(0.45f) < rimLobePower(0f))
+    }
 }

@@ -131,6 +131,14 @@ data class IosGlass(
     val lightAngle: Float = 90f,
     /** The rim lit evenly all the way round rather than where it faces the light. */
     val rimAllRound: Boolean = false,
+    /**
+     * How dark the rim is along the edges the light runs past rather than
+     * meets - the left and right with the light from the top - so the edge
+     * reads lit on two sides and shaded on the other two; 0 for none.
+     */
+    val sideShade: Float = 0.8f,
+    /** How far round the edge the light and the shade spread: 0 a narrow patch, 1 most of the way. */
+    val rimSpread: Float = 0.45f,
     /** The colour its theme is built from, as Mornye's: iOS's own blue unless chosen. */
     val accent: MornyeAccent = MornyeAccent.BLUE,
     /** Mornye's continuous corners (see [MornyeSquircleShape]) rather than round ones. */
@@ -154,6 +162,7 @@ data class IosGlass(
         .put("edgeAbsorption", edgeAbsorption.toDouble()).put("dispersion", dispersion.toDouble())
         .put("corner", corner.toDouble()).put("motion", motion.toJson())
         .put("lightAngle", lightAngle.toDouble()).put("rimAllRound", rimAllRound)
+        .put("sideShade", sideShade.toDouble()).put("rimSpread", rimSpread.toDouble())
         .put("accent", accent.name).put("smoothCorners", smoothCorners)
 
     /** The bevel's depth in dp. */
@@ -168,6 +177,7 @@ data class IosGlass(
         val FROST_RANGE = 0f..40f
         val SATURATION_RANGE = 1f..3f
         val LIGHT_ANGLE_RANGE = 0f..180f
+        val SIDE_SHADE_RANGE = 0f..3f
 
         /** ios27Dark against ios27Light, applied to whatever is set. */
         const val DARK_BODY = (0x1F / 255f) / (0x87 / 255f)
@@ -208,6 +218,8 @@ data class IosGlass(
                 corner = json.f("corner", d.corner, SkinSettings.CORNER_RANGE),
                 lightAngle = json.f("lightAngle", d.lightAngle, LIGHT_ANGLE_RANGE),
                 rimAllRound = json.optBoolean("rimAllRound", d.rimAllRound),
+                sideShade = json.f("sideShade", d.sideShade, SIDE_SHADE_RANGE),
+                rimSpread = json.f("rimSpread", d.rimSpread, 0f..1f),
                 accent = MornyeAccent.fromName(json.optString("accent", d.accent.name)),
                 smoothCorners = json.optBoolean("smoothCorners", d.smoothCorners),
                 motion = ProjectMotion.fromJson(json.optJSONObject("motion")),
@@ -358,6 +370,9 @@ internal fun Modifier.styledLiquidGlass(
     LiquidStyle.NOTESIS -> this
 }
 
+/** The power the rim's light and shade fall off with round the edge: a narrow patch at 0, most of the edge at 1. */
+internal fun rimLobePower(spread: Float): Float = 8f + (1.2f - 8f) * spread.coerceIn(0f, 1f)
+
 /**
  * The corner of [shape] at this size, for a shader that draws its own outline.
  * Before the pane is measured Backdrop's size is unspecified - NaN - and a
@@ -446,9 +461,12 @@ private fun Modifier.iosGlass(
     // light falls - bright where the edge faces it, faint along the sides -
     // however the glass under it is drawn, whole, blended or at a lower
     // resolution. The lens is then given no light of its own.
-    val ownRim = rimLight > 0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    // Light where the edge meets it, shade where it runs past it.
+    val sideShade = if (rim && p.rimShade) g.sideShade * (if (dark) 1.4f else 1f) * amount else 0f
+    val lobePow = rimLobePower(g.rimSpread)
+    val ownRim = (rimLight > 0f || sideShade > 0f) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val shade = if (ownRim) rimShadeMod.then(Modifier.iosRimLight(shape, travelX, lightY, rimLight, rimEven,
-        g.bevelDp * amount)) else rimShadeMod
+        g.bevelDp * amount, sideShade, lobePow)) else rimShadeMod
     val lensLight = if (ownRim) 0f else rimLight
     if (!p.samplesPage) {
         // Neither layer: a tinted pane that never looks at the page.

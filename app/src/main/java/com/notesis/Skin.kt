@@ -403,8 +403,15 @@ fun SkinSurface(
     val skin = LocalSkin.current
     val radius = if (flush) 0.dp else (corner ?: chromeCorner())
     val shape = edgePanelShape(radius, flushEnd)
+    val look = LocalSkinSettings.current
+    // A panel that names no kind is a popup's: the dialogs, menus and cards
+    // over the page take the popup's own blur and frost.
+    val role = role ?: ChromeRole.POPUP
     val sidebar = role == ChromeRole.SIDEBAR
-    if (sidebar || skin == Skin.MATERIAL) {
+    // Sidebars are solid (0.99.31) until their own blur or frost is set; then
+    // they are glass with those, as the setting promises.
+    val solidSidebar = sidebar && !look.hasOwnGlass(ChromeRole.SIDEBAR)
+    if (solidSidebar || skin == Skin.MATERIAL) {
         val scheme = MaterialTheme.colorScheme
         Surface(
             modifier = modifier,
@@ -431,7 +438,7 @@ fun SkinSurface(
         return
     }
     val tokens = skin.tokens()
-    val roleSettings = LocalSkinSettings.current.forRole(role)
+    val roleSettings = look.forRole(role)
     val surfaceModifier = if (skin == Skin.LIQUID_GLASS) {
         // A round rectangle, as in the other looks: Backdrop's lens can take no other outline.
         modifier.liquidGlassSurface(
@@ -441,7 +448,7 @@ fun SkinSurface(
         ).then(if (flush) Modifier.flushEdge(tokens) else Modifier).chromeVeil(role, shape)
     } else {
         modifier
-            .frostedGlass(tokens, shape)
+            .frostedGlass(tokens, shape, settings = roleSettings)
             .then(if (flush) Modifier.flushEdge(tokens) else Modifier.glassEdge(tokens, shape))
             .chromeVeil(role, shape)
     }
@@ -471,6 +478,9 @@ internal fun Modifier.skinMaterial(
     role: ChromeRole? = null,
 ): Modifier {
     val skin = LocalSkin.current
+    // A panel with no kind named is a popup's, so it takes the popup's own blur and frost;
+    // a bar or button with none keeps the look as a whole.
+    val role = role ?: if (panel) ChromeRole.POPUP else null
     return when (skin) {
         Skin.MATERIAL -> {
             val scheme = MaterialTheme.colorScheme
@@ -482,7 +492,8 @@ internal fun Modifier.skinMaterial(
         }
         Skin.GLASSMORPHISM -> this
             .frostedGlass(skin.tokens(), shape, shadow = shadow,
-                fill = if (panel) MaterialTheme.colorScheme.surfaceContainerHigh else null)
+                fill = if (panel) MaterialTheme.colorScheme.surfaceContainerHigh else null,
+                settings = LocalSkinSettings.current.forRole(role))
             .glassEdge(skin.tokens(), shape)
             .chromeVeil(role, shape)
         Skin.LIQUID_GLASS -> liquidGlassPane(shape, panel = panel, shadow = shadow, role = role).chromeVeil(role, shape)
@@ -533,12 +544,16 @@ internal fun Modifier.chromeVeil(role: ChromeRole?, shape: Shape): Modifier {
  * [fill], or the skin's own when null.
  */
 @Composable
-private fun Modifier.frostedGlass(tokens: SkinTokens, shape: Shape, shadow: Boolean = true, fill: Color? = null): Modifier {
+private fun Modifier.frostedGlass(
+    tokens: SkinTokens, shape: Shape, shadow: Boolean = true, fill: Color? = null,
+    /** The look with this pane's kind's own blur and frost applied (see [SkinSettings.forRole]). */
+    settings: SkinSettings = LocalSkinSettings.current,
+): Modifier {
     val body = fill ?: tokens.fill ?: MaterialTheme.colorScheme.surface.copy(alpha = tokens.fillAlpha)
     return this
         .then(if (shadow && LocalSkinSettings.current.shadows) Modifier.shadow(tokens.shadow, shape, clip = false) else Modifier)
         .clip(shape)
-        .frost()
+        .frost(settings)
         // Battery saver stops the frost, and before Android 12 there is no
         // blur to frost with; a pane that stays see-through without it puts
         // its labels straight over the ink.
@@ -569,13 +584,12 @@ private fun Modifier.flushEdge(tokens: SkinTokens): Modifier = drawWithContent {
  * stays as it was.
  */
 @Composable
-private fun Modifier.frost(): Modifier {
+private fun Modifier.frost(settings: SkinSettings): Modifier {
     // Before Android 12 there is no blur: the page would be drawn back under
     // the pane sharp, every line of it showing through the panel's own text.
     if (android.os.Build.VERSION.SDK_INT < 31) return this
     val backdrop = LocalBackdrop.current
     val layer = backdrop.layer ?: return this
-    val settings = LocalSkinSettings.current
     // The pane's own layer, and the reason it exists: a RenderEffect belongs to
     // the layer it is set on, and the backdrop layer is also what draws the page
     // itself. Hanging the blur on it put it on the page - the PDF came out

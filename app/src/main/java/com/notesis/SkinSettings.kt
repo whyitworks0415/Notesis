@@ -211,6 +211,9 @@ data class SkinSettings(
         return if (liquidStyle == LiquidStyle.IOS) (ios.frost / IosGlass.FROST_RANGE.endInclusive).coerceIn(0f, 1f) else frost
     }
 
+    /** Whether [role] has a blur or frost of its own, rather than the look's. */
+    fun hasOwnGlass(role: ChromeRole): Boolean = blurOverrideOf(role) >= 0f || frostOverrideOf(role) >= 0f
+
     /** Returns a copy of these settings with [role]'s blur and frost applied for rendering. */
     fun forRole(role: ChromeRole?): SkinSettings {
         if (role == null) return this

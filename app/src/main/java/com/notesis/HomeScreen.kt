@@ -2580,9 +2580,11 @@ internal fun GlassFab(
 internal class DialOption(val label: String, val icon: ImageVector, val onClick: () -> Unit)
 
 /**
- * iOS-style floating Liquid Glass action button & expandable context menu.
- * Tapping '+' pops up a grouped iOS glass menu (with expandable Backup & restore
- * inside it); scrolling the library screen closes it automatically.
+ * One button for every way to start a note. Tapped, the choices rise out of
+ * it one after another, each with its name beside it, the nearest first; the
+ * plus turns into a cross that folds them away again. Backup & restore is the
+ * last of them: tapped, its own choices rise above it the same way. The
+ * buttons are the chrome's glass; scrolling the library folds it all away.
  */
 @Composable
 internal fun NewNoteDial(
@@ -2591,103 +2593,39 @@ internal fun NewNoteDial(
     options: List<DialOption>,
     backupOptions: List<DialOption> = emptyList(),
 ) {
-    var backupExpanded by remember(open) { mutableStateOf(false) }
-    androidx.activity.compose.BackHandler(enabled = open) { onOpenChange(false) }
-    val turn by androidx.compose.animation.core.animateFloatAsState(
-        if (open) 45f else 0f,
-        Ui.Motion.spring(0.6f),
-        label = "dialTurn",
-    )
-    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        androidx.compose.animation.AnimatedVisibility(
-            visible = open,
-            enter = androidx.compose.animation.fadeIn(Ui.Motion.tween(140)) +
-                androidx.compose.animation.scaleIn(
-                    Ui.Motion.spring(0.75f),
-                    initialScale = 0.82f,
-                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.92f, 1f),
-                ),
-            exit = androidx.compose.animation.fadeOut(Ui.Motion.tween(110)) +
-                androidx.compose.animation.scaleOut(
-                    Ui.Motion.tween(110),
-                    targetScale = 0.86f,
-                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.92f, 1f),
-                ),
-        ) {
-            SkinSurface(
-                modifier = Modifier.widthIn(min = 236.dp, max = 280.dp),
-                corner = 22.dp,
-                role = ChromeRole.POPUP,
+    var backupOpen by remember(open) { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = open) { if (backupOpen) backupOpen = false else onOpenChange(false) }
+    val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 45f else 0f,
+        Ui.Motion.spring(0.6f), label = "dialTurn")
+    // Top to bottom as they stand: the backup choices, Backup & restore, then the
+    // ways to start a note, the first of which (New note) sits nearest the button.
+    val backupEntry = DialOption("Backup & restore", Reicons.Archive) { backupOpen = !backupOpen }
+    val column = backupOptions.map { it to true } + (if (backupOptions.isNotEmpty()) listOf(backupEntry to false) else emptyList()) +
+        options.reversed().map { it to false }
+    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Ui.Space.m)) {
+        column.forEachIndexed { index, (option, inBackup) ->
+            // The nearest choice comes first and leaves last; the backup ones count from Backup & restore.
+            val fromButton = if (inBackup) backupOptions.size - 1 - index else column.lastIndex - index
+            androidx.compose.animation.AnimatedVisibility(
+                visible = open && (!inBackup || backupOpen),
+                enter = androidx.compose.animation.fadeIn(Ui.Motion.tween(delayMillis = fromButton * DIAL_STAGGER_MS)) +
+                    androidx.compose.animation.slideInVertically(Ui.Motion.tween(delayMillis = fromButton * DIAL_STAGGER_MS)) { it / 2 } +
+                    androidx.compose.animation.scaleIn(Ui.Motion.tween(delayMillis = fromButton * DIAL_STAGGER_MS), initialScale = 0.7f),
+                exit = androidx.compose.animation.fadeOut(Ui.Motion.tween(delayMillis = index * DIAL_STAGGER_MS / 2)) +
+                    androidx.compose.animation.slideOutVertically(Ui.Motion.tween(delayMillis = index * DIAL_STAGGER_MS / 2)) { it / 2 } +
+                    androidx.compose.animation.scaleOut(Ui.Motion.tween(delayMillis = index * DIAL_STAGGER_MS / 2), targetScale = 0.7f),
             ) {
-                Column(Modifier.padding(vertical = 6.dp)) {
-                    options.forEachIndexed { index, option ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenChange(false); option.onClick() }
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                option.label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (index == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            AppIcon(
-                                option.icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
-                        if (index < options.lastIndex) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                        }
+                val choose = { if (option === backupEntry) option.onClick() else { onOpenChange(false); option.onClick() } }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Ui.Space.m)) {
+                    SkinSurface(corner = Ui.Corner.chip, role = ChromeRole.POPUP) {
+                        Text(option.label, style = MaterialTheme.typography.labelLarge,
+                            color = if (option === backupEntry && backupOpen) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                            modifier = Modifier.clickable(onClick = choose)
+                                .padding(horizontal = Ui.Space.m, vertical = Ui.Space.s))
                     }
-                    if (backupOptions.isNotEmpty()) {
-                        HorizontalDivider(
-                            thickness = 4.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { backupExpanded = !backupExpanded }
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "Backup & restore",
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            AppIcon(Reicons.Archive, contentDescription = null, modifier = Modifier.size(19.dp))
-                        }
-                        androidx.compose.animation.AnimatedVisibility(visible = backupExpanded) {
-                            Column {
-                                backupOptions.forEach { b ->
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onOpenChange(false); b.onClick() }
-                                            .padding(start = 24.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            b.label,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Spacer(Modifier.width(10.dp))
-                                        AppIcon(b.icon, contentDescription = null, modifier = Modifier.size(17.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    GlassFab(onClick = choose, icon = option.icon, contentDescription = option.label, small = true,
+                        // The two sizes of button share one centre line.
+                        modifier = Modifier.padding(end = 7.dp))
                 }
             }
         }

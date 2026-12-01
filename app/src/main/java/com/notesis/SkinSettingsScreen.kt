@@ -764,7 +764,7 @@ private fun PanelsGroup(skin: Skin, settings: SkinSettings, onChange: (SkinSetti
     )
     val (roleTitle, roleNote) = when (activeRole) {
         ChromeRole.TOOLBAR -> "Toolbar" to "The toolbar, its strip of tools and top bars."
-        ChromeRole.SIDEBAR -> "Sidebar" to "The settings sidebar, pages panel and layers panel."
+        ChromeRole.SIDEBAR -> "Sidebar" to "The settings sidebar, pages panel and layers panel. Solid until its blur or frost is changed here; then glass with them."
         ChromeRole.POPUP -> "Popup" to "Tool settings popups, the New note menu, dialogs and context menus."
         ChromeRole.BUTTON -> "Button" to "Floating action buttons, round buttons and quick pills."
     }
@@ -929,6 +929,16 @@ private fun IosGlassControls(g: IosGlass, appAccent: Int, dark: Boolean, onChang
     ) { onChange(g.copy(lightAngle = it)) }
     SettingsToggle("Light all the way round", g.rimAllRound, { onChange(g.copy(rimAllRound = it)) },
         hint = "The same light along every edge, with no faint ends.")
+    AppearanceSlider("Side shade", "%.2f".format(g.sideShade), g.sideShade, IosGlass.SIDE_SHADE_RANGE, step = 0.05f,
+        default = d.sideShade,
+        note = "How dark the edges the light runs past are: with the light from the top, the left and right. 0 for none.",
+        disabledReason = if (g.rimAllRound) "The rim is lit all the way round" else null,
+    ) { onChange(g.copy(sideShade = it)) }
+    AppearanceSlider("Light spread", "%.0f%%".format(g.rimSpread * 100), g.rimSpread, 0f..1f, step = 0.05f,
+        default = d.rimSpread,
+        note = "How far round the edge the light and the shade reach: low, a narrow bright patch; high, most of the edge.",
+        disabledReason = if (g.rimAllRound) "The rim is lit all the way round" else null,
+    ) { onChange(g.copy(rimSpread = it)) }
     AppearanceSlider("Rim shade", "%.2f".format(g.rimShade), g.rimShade, 0f..2f, step = 0.05f, default = d.rimShade,
         note = "The fine dark line just inside the edge.",
     ) { onChange(g.copy(rimShade = it)) }

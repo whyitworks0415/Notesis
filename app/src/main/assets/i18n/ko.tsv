@@ -2151,7 +2151,7 @@ Glass by window type	창 형태별 유리 설정
 Sidebar	사이드바
 Popup	팝업
 The toolbar, its strip of tools and top bars.	툴바, 도구 줄 및 상단 바.
-The settings sidebar, pages panel and layers panel.	설정 사이드바, 페이지 패널 및 레이어 패널.
+The settings sidebar, pages panel and layers panel. Solid until its blur or frost is changed here; then glass with them.	설정 사이드바, 페이지 패널, 레이어 패널. 여기서 블러나 프로스트를 바꾸기 전까지는 불투명하고, 바꾸면 그 값으로 유리가 됩니다.
 Tool settings popups, the New note menu, dialogs and context menus.	툴 설정 팝업, 새 노트 메뉴, 대화상자 및 컨텍스트 메뉴.
 Floating action buttons, round buttons and quick pills.	플로팅 버튼, 원형 버튼 및 빠른 캡슐 버튼.
 Blur radius for this surface alone.	이 창 형태에만 적용되는 블러 반경입니다.
@@ -2159,3 +2159,7 @@ Frost strength and colour lift for this surface alone.	이 창 형태에만 적�
 Backup & restore	백업 및 복원
 Showing advanced tools, terminal, and agent controls.	터미널, 에이전트 및 고급 도구를 표시합니다.
 Easy mode is active. Turn on to show advanced tools.	현재 쉬운 모드입니다. 켜면 고급 도구가 표시됩니다.
+Side shade	옆면 그늘
+How dark the edges the light runs past are: with the light from the top, the left and right. 0 for none.	빛이 스쳐 지나가는 테두리가 얼마나 어두운지입니다. 빛이 위에서 오면 왼쪽과 오른쪽입니다. 0이면 그늘이 없습니다.
+Light spread	빛 퍼짐
+How far round the edge the light and the shade reach: low, a narrow bright patch; high, most of the edge.	빛과 그늘이 테두리를 따라 얼마나 넓게 퍼지는지입니다. 낮으면 좁고 밝은 한 점, 높으면 테두리 대부분입니다.

@@ -146,8 +146,8 @@ half4 main(float2 coord) {
     }
 
     float facing = dot(n, -lightDir);
-    float lobeF = pow(max(facing, 0.0), 4.5);
-    float lobeB = pow(max(-facing, 0.0), 4.5);
+    float lobeF = pow(max(facing, 0.0), lobePow);
+    float lobeB = pow(max(-facing, 0.0), lobePow);
     float glowIn = clamp((-d - 1.0) / 2.0, 0.0, 1.0);
     float glow = glowIn * pow(clamp(1.0 - (-d - 3.0) / bandW, 0.0, 1.0), 1.5) * cov;
     float hair = clamp(1.0 - abs(d + 1.0) / 2.0, 0.0, 1.0) * cov;
@@ -663,6 +663,8 @@ uniform float2 lightDir;
 uniform float  strength;
 uniform float  bandW;
 uniform float  rimEven;
+uniform float  sideShade;
+uniform float  lobePow;
 
 float sdBox(float2 p, float2 b, float r) {
     float2 q = abs(p) - b + r;
@@ -684,14 +686,19 @@ half4 main(float2 coord) {
     float nLen = length(n);
     n = nLen > 0.0001 ? n / nLen : float2(0.0, -1.0);
     float facing = dot(n, -lightDir);
-    float lobeF = pow(max(facing, 0.0), 4.5);
-    float lobeB = pow(max(-facing, 0.0), 4.5);
+    float lobeF = pow(max(facing, 0.0), lobePow);
+    float lobeB = pow(max(-facing, 0.0), lobePow);
     float glowIn = clamp((-d - 1.0) / 2.0, 0.0, 1.0);
     float glow = glowIn * pow(clamp(1.0 - (-d - 3.0) / bandW, 0.0, 1.0), 1.5) * cov;
     float hair = clamp(1.0 - abs(d + 1.0) / 2.0, 0.0, 1.0) * cov;
     float lobes = mix(lobeF + lobeB, 1.0, rimEven);
     float spec = clamp((hair * 0.70 * lobes + glow * 0.10 * mix(lobeF, 0.5, rimEven)) * strength, 0.0, 1.0);
-    return half4(half3(spec), half(spec));
+    // The edges the light runs along rather than meets are in shadow: dark
+    // where the normal is square to the light, none where it faces it.
+    float side = pow(clamp(1.0 - abs(facing), 0.0, 1.0), max(lobePow * 0.45, 0.8)) * (1.0 - rimEven);
+    float dark = clamp((hair * 0.55 + glow * 0.22) * side * sideShade, 0.0, 1.0);
+    // Premultiplied: white light over a black shade.
+    return half4(half3(spec), half(spec + dark * (1.0 - spec)));
 }
 """
 
@@ -721,6 +728,10 @@ internal fun androidx.compose.ui.Modifier.iosRimLight(
     strength: Float,
     rimEven: Float,
     bevelDp: Float,
+    /** How dark the edges square to the light are; 0 for none. */
+    sideShade: Float = 0f,
+    /** How tightly the light and the shade gather where they fall: a higher power, a narrower patch. */
+    lobePow: Float = 4.5f,
 ): androidx.compose.ui.Modifier = this.then(androidx.compose.ui.Modifier.drawWithCache {
     val w = size.width
     val h = size.height
@@ -739,7 +750,7 @@ internal fun androidx.compose.ui.Modifier.iosRimLight(
     val len = sqrt(lightX * lightX + lightY * lightY).takeIf { it > 1e-4f } ?: 1f
     onDrawWithContent {
         drawContent()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !(w > 1f) || !(h > 1f) || strength <= 0f) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !(w > 1f) || !(h > 1f) || (strength <= 0f && sideShade <= 0f)) {
             return@onDrawWithContent
         }
         val shader = rimShader() ?: return@onDrawWithContent
@@ -749,6 +760,8 @@ internal fun androidx.compose.ui.Modifier.iosRimLight(
         shader.setFloatUniform("strength", strength)
         shader.setFloatUniform("bandW", band)
         shader.setFloatUniform("rimEven", rimEven.coerceIn(0f, 1f))
+        shader.setFloatUniform("sideShade", sideShade.coerceIn(0f, 4f))
+        shader.setFloatUniform("lobePow", lobePow.coerceIn(0.5f, 12f))
         paint.shader = shader
         drawIntoCanvas { c ->
             val canvas = c.nativeCanvas
