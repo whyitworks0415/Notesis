@@ -37,7 +37,14 @@ class AgentSetupTest {
         assertFalse(script.contains("npm install -g opencode-ai"))
         assertTrue(script.contains(bridge.trimEnd('\n')))
         assertTrue(script.contains("printf '%s' '$token'"))
-        assertTrue(script.contains("then claude or codex."))
+        // The way in is a command that works at once and takes the agent's name; a failed step says which it was.
+        assertTrue(script.contains("notesis-agents claude to start Claude Code"))
+        assertFalse(script.contains("set -e\nnotesis_step"))
+        assertFalse(script.contains("alias notesis-agents='"))
+        // What is pasted saves the script where only the owner can read it, then runs it as a program of its own.
+        val paste = termuxSetupPaste(script)
+        assertTrue(paste.startsWith("mkdir -p ~/.notesis-setup && chmod 700 ~/.notesis-setup && (umask 077; cat > ~/.notesis-setup/setup.sh) <<'NOTESIS_SETUP'"))
+        assertTrue(paste.trimEnd().endsWith("bash ~/.notesis-setup/setup.sh 2>&1 | tee ~/.notesis-setup/setup.log"))
     }
 
     @Test
@@ -48,16 +55,20 @@ class AgentSetupTest {
         refused { termuxSetupScript(setOf(AgentCli.CLAUDE), "http://127.0.0.1:1/mcp'; reboot", token, bridge) }
         refused { termuxSetupScript(setOf(AgentCli.CLAUDE), url, token, "x\nNOTESIS_DEBIAN\nrm -rf /\n") }
         refused { termuxTokenUpdate("bad token") }
+        refused { termuxSetupPaste("echo hi\nNOTESIS_SETUP\nrm -rf ~\n") }
         assertEquals("proot-distro login debian -- bash -c \"umask 077; printf '%s' '$token' > \\\$HOME/.notesis/token\"", termuxTokenUpdate(token))
     }
 
     @Test
     fun `the script is valid bash`() {
         assumeTrue(has("bash"))
-        val file = File.createTempFile("setup", ".sh").apply { writeText(termuxSetupScript(AgentCli.entries.toSet(), url, token, bridge)); deleteOnExit() }
-        val p = ProcessBuilder("bash", "-n", file.path).redirectErrorStream(true).start()
-        val out = p.inputStream.readBytes().toString(Charsets.UTF_8)
-        assertEquals(out, 0, p.waitFor())
+        val script = termuxSetupScript(AgentCli.entries.toSet(), url, token, bridge)
+        for (text in listOf(script, termuxSetupPaste(script))) {
+            val file = File.createTempFile("setup", ".sh").apply { writeText(text); deleteOnExit() }
+            val p = ProcessBuilder("bash", "-n", file.path).redirectErrorStream(true).start()
+            val out = p.inputStream.readBytes().toString(Charsets.UTF_8)
+            assertEquals(out, 0, p.waitFor())
+        }
     }
 
     /** Runs the script with stand-ins for Termux's and Debian's tools that write down how they were called. */
@@ -92,10 +103,13 @@ class AgentSetupTest {
                 [ -d "${'$'}D" ] || exit 1
                 while [ "$1" != "--" ]; do shift; done; shift; exec "$@"
             """.trimIndent())
-            val script = File(root, "setup.sh").apply { writeText(termuxSetupScript(AgentCli.entries.toSet(), url, token, bridge)) }
+            // Pasted as the panel copies it: saved to ~/.notesis-setup/setup.sh and run from there.
+            val script = File(root, "paste.sh").apply { writeText(termuxSetupPaste(termuxSetupScript(AgentCli.entries.toSet(), url, token, bridge))) }
             // The owner's own instructions for Claude Code, which the guide must sit beside, not replace.
             File(home, ".claude").mkdirs()
             File(home, ".claude/CLAUDE.md").writeText("Answer in Korean.\n")
+            // An earlier setup's alias, which would hide the command, and a line of the owner's own.
+            File(home, ".bashrc").writeText("alias notesis-agents='proot-distro login debian'\nexport EDITOR=nano\n")
             fun run() {
                 val p = ProcessBuilder("bash", script.path).redirectErrorStream(true)
                 p.environment().apply { put("HOME", home.path); put("PREFIX", prefix.path); put("PATH", bin.path + ":" + get("PATH")) }
@@ -108,7 +122,11 @@ class AgentSetupTest {
             run()
             val calls = log.readLines()
             assertEquals(1, calls.count { it == "proot-distro install debian" })
-            assertTrue(calls.contains("pkg install -y proot-distro"))
+            assertTrue(calls.contains("apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install proot-distro"))
+            // Saved where only the owner reads it (it holds the token), with its log beside it.
+            val saved = File(home, ".notesis-setup/setup.sh")
+            assertEquals(setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE), Files.getPosixFilePermissions(saved.toPath()))
+            assertTrue(File(home, ".notesis-setup/setup.log").readText().contains("Notesis: done."))
             for (npm in listOf("@anthropic-ai/claude-code", "@openai/codex", "opencode-ai")) assertEquals(npm, 2, calls.count { it == "npm install -g $npm" })
             // Antigravity CLI from Google's own installer, not npm.
             assertEquals(2, calls.count { it == "curl -fsSL $ANTIGRAVITY_INSTALL" })
@@ -129,7 +147,18 @@ class AgentSetupTest {
             val opencode = JSONObject(File(home, ".config/opencode/opencode.json").readText()).getJSONObject("mcp").getJSONObject("notesis")
             assertEquals("local", opencode.getString("type"))
             assertEquals(bridgePath, opencode.getJSONArray("command").getString(1))
-            assertEquals(1, File(home, ".bashrc").readLines().count { it.contains("alias notesis-agents=") })
+            // The way in is a command, there at once; no alias left in .bashrc to hide it.
+            val enter = File(prefix, "bin/notesis-agents")
+            assertTrue(enter.canExecute())
+            assertFalse(File(home, ".bashrc").readText().contains("alias notesis-agents="))
+            assertTrue(File(home, ".bashrc").readText().contains("export EDITOR=nano"))
+            // A login shell takes its path from /etc/profile, as Debian's does; the stand-in goes where agy goes, which stays on it.
+            File(home, ".local/bin").mkdirs()
+            File(bin, "claude").copyTo(File(home, ".local/bin/claude"), overwrite = true).setExecutable(true)
+            val started = ProcessBuilder("bash", enter.path, "claude", "--version").redirectErrorStream(true)
+            started.environment().apply { put("HOME", home.path); put("PREFIX", prefix.path); put("PATH", bin.path + ":" + get("PATH")) }
+            started.start().apply { inputStream.readBytes(); waitFor() }
+            assertEquals("claude --version", log.readLines().last())
             // Each agent's instructions hold the guide once, however often the setup ran, and the owner's lines stay.
             val claudeMd = File(home, ".claude/CLAUDE.md").readText()
             assertTrue(claudeMd.startsWith("Answer in Korean.\n"))
@@ -218,7 +247,7 @@ class AgentSetupTest {
             assertTrue(File(home, ".codex/config.toml").readText().contains("[mcp_servers.notesis]"))
             assertFalse(File(home, ".config/opencode/opencode.json").exists())
             assertEquals(token, File(home, ".notesis/token").readText())
-            assertTrue(File(home, ".bashrc").readText().contains("alias notesis-agents="))
+            assertTrue(File(prefix, "bin/notesis-agents").canExecute())
         } finally {
             root.deleteRecursively()
         }

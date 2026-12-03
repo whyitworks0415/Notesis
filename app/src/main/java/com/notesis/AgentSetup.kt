@@ -73,18 +73,38 @@ internal fun termuxSetupScript(agents: Set<AgentCli>, url: String, token: String
     return buildString {
         appendLine("# Notesis: sets up $names in Debian on Termux, connected to your notes.")
         appendLine("# It downloads Debian, Node.js and the agents, which takes a while and needs room.")
-        appendLine("set -e")
-        appendLine("pkg update -y")
-        appendLine("pkg install -y proot-distro")
+        // No set -e out here: a step that fails says which it was and how to go on, instead of ending the
+        // shell it runs in (pasted straight into Termux, that closed Termux's own session).
+        appendLine("notesis_fail() { echo; echo \"Notesis: stopped at: \$1\"; echo 'Notesis: the log is ~/.notesis-setup/setup.log. Run the setup again to retry: bash ~/.notesis-setup/setup.sh'; exit 1; }")
+        appendLine("notesis_step() { local what=\"\$1\"; shift; echo \"Notesis: \$what…\"; \"\$@\" || notesis_fail \"\$what\"; }")
+        appendLine("export DEBIAN_FRONTEND=noninteractive")
+        // Never stop on a question about a changed settings file: keep the one already there.
+        appendLine("APT_OPTS='-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold'")
+        appendLine("notesis_step 'updating the list of Termux packages' apt-get update")
+        appendLine("notesis_step 'updating Termux packages' apt-get \$APT_OPTS upgrade")
+        appendLine("notesis_step 'installing proot-distro' apt-get \$APT_OPTS install proot-distro")
         // So the agent sidebar in Notesis can ask Termux to run an agent: only apps the owner gave the
         // "run commands in Termux" permission may, and Notesis is the one this is for.
         appendLine("mkdir -p \"\$HOME/.termux\"")
         appendLine("grep -q '^allow-external-apps *= *true' \"\$HOME/.termux/termux.properties\" 2>/dev/null || " +
             "echo 'allow-external-apps = true' >> \"\$HOME/.termux/termux.properties\"")
         appendLine("termux-reload-settings >/dev/null 2>&1 || true")
+        // The way in, as a command rather than an alias in .bashrc: it works at once, in this very session, and
+        // takes an agent's name to start it straight away (notesis-agents claude). An alias from an earlier setup
+        // would hide it, so that goes.
+        appendLine("mkdir -p \"\$PREFIX/bin\"")
+        appendLine("printf '#!%s/bin/bash\\n' \"\$PREFIX\" > \"\$PREFIX/bin/notesis-agents\"")
+        appendLine("cat >> \"\$PREFIX/bin/notesis-agents\" <<'NOTESIS_ENTER'")
+        appendLine("# Notesis: into Debian, where the agents are; with a name, that agent at once (notesis-agents claude).")
+        appendLine("if [ \"\$#\" -eq 0 ]; then exec proot-distro login debian; fi")
+        appendLine("exec proot-distro login debian -- bash -lc 'export PATH=\"\$HOME/.local/bin:\$PATH\"; cd; exec \"\$@\"' notesis-agents \"\$@\"")
+        appendLine("NOTESIS_ENTER")
+        appendLine("chmod 755 \"\$PREFIX/bin/notesis-agents\"")
+        appendLine("sed -i '/alias notesis-agents=/d' \"\$HOME/.bashrc\" 2>/dev/null || true")
+        appendLine("unalias notesis-agents 2>/dev/null || true")
         // Whether Debian is there is asked by going in, not by looking for its folder: where proot-distro keeps it changed between versions,
         // and installing over one that exists is an error.
-        appendLine("if ! proot-distro login debian -- true >/dev/null 2>&1; then proot-distro install debian; fi")
+        appendLine("if ! proot-distro login debian -- true >/dev/null 2>&1; then notesis_step 'installing Debian' proot-distro install debian; fi")
         appendLine("STATUS=0")
         appendLine("proot-distro login debian -- bash -s <<'NOTESIS_DEBIAN' || STATUS=\$?")
         appendLine("set -e")
@@ -155,14 +175,33 @@ internal fun termuxSetupScript(agents: Set<AgentCli>, url: String, token: String
         appendLine("if [ -n \"\$FAILED\" ]; then echo \"Notesis: not set up:\$FAILED\"; fi")
         appendLine("[ -z \"\$FAILED\" ]")
         appendLine("NOTESIS_DEBIAN")
-        // A short way back in, from Termux.
-        appendLine("grep -q 'alias notesis-agents=' \"\$HOME/.bashrc\" 2>/dev/null || echo \"alias notesis-agents='proot-distro login debian'\" >> \"\$HOME/.bashrc\"")
         appendLine("echo")
+        // What is there now, agent by agent, looked for in Debian the way notesis-agents starts them.
+        appendLine("for c in ${chosen.joinToString(" ") { it.command }}; do")
+        appendLine("  if proot-distro login debian -- bash -lc \"export PATH=\\\"\\\$HOME/.local/bin:\\\$PATH\\\"; command -v \$c\" >/dev/null 2>&1; then echo \"Notesis: \$c is ready\"; else echo \"Notesis: \$c is not installed\"; fi")
+        appendLine("done")
         appendLine("if [ \"\$STATUS\" = 0 ]; then")
-        appendLine("  echo 'Notesis: done. Open a new Termux session, type notesis-agents, then ${chosen.joinToString(" or ") { it.command }}.'")
+        appendLine("  echo 'Notesis: done. Type notesis-agents to go into Debian, or notesis-agents ${chosen.first().command} to start ${chosen.first().label} at once (this session too).'")
         appendLine("else")
-        appendLine("  echo 'Notesis: finished, but not everything was set up (see above). What did install is ready: open a new Termux session and type notesis-agents. Run the setup again to retry the rest.'")
+        appendLine("  echo 'Notesis: finished, but not everything was set up (see above and ~/.notesis-setup/setup.log). What did install is ready: type notesis-agents. Run the setup again to retry the rest: bash ~/.notesis-setup/setup.sh'")
         appendLine("fi")
+    }
+}
+
+/**
+ * What the owner pastes into Termux: [script] saved to a file only they can
+ * read (it holds the token) and run from there by bash, its output also kept
+ * in a log. Run as a program of its own, a failure ends that program, never
+ * the Termux session it was pasted into, and the same file runs again to
+ * retry without copying anything.
+ */
+internal fun termuxSetupPaste(script: String): String {
+    require(script.lines().none { it.trim() == "NOTESIS_SETUP" }) { "The script would end the paste early" }
+    return buildString {
+        appendLine("mkdir -p ~/.notesis-setup && chmod 700 ~/.notesis-setup && (umask 077; cat > ~/.notesis-setup/setup.sh) <<'NOTESIS_SETUP'")
+        append(script.trimEnd('\n')).append('\n')
+        appendLine("NOTESIS_SETUP")
+        appendLine("bash ~/.notesis-setup/setup.sh 2>&1 | tee ~/.notesis-setup/setup.log")
     }
 }
 

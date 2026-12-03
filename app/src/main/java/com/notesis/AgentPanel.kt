@@ -282,7 +282,8 @@ private fun AgentsOnThisTablet(url: String, token: String) {
     }
     Text(
         "1. Copy the setup script, then open Termux.\n2. Paste it, press Enter and wait until it says done.\n" +
-            "3. In a new Termux session, type notesis-agents, then the agent's name.",
+            "3. Type notesis-agents and the agent's name, such as notesis-agents claude; notesis-agents alone opens Debian.\n" +
+            "If it stops, it says where: run bash ~/.notesis-setup/setup.sh to try again. Its log is ~/.notesis-setup/setup.log.",
         style = MaterialTheme.typography.bodySmall,
     )
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Ui.Space.xs)) {
@@ -294,7 +295,7 @@ private fun AgentsOnThisTablet(url: String, token: String) {
         TextButton(enabled = agents.isNotEmpty(), onClick = {
             runCatching {
                 val bridge = context.assets.open("agent/notesis-mcp.js").bufferedReader().use { it.readText() }
-                copySecret(context, "Notesis setup", termuxSetupScript(agents, url, token, bridge))
+                copySecret(context, "Notesis setup", termuxSetupPaste(termuxSetupScript(agents, url, token, bridge)))
             }
         }) { Text("Copy setup script") }
         if (termux != null) {
