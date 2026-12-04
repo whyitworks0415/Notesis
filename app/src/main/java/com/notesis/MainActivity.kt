@@ -338,22 +338,24 @@ class MainActivity : ComponentActivity() {
             // nothing once and not nothing on every recomposition.
             val darkMode = look.themeMode == AppThemeMode.DARK
             val scheme = remember(look.accent, look.highContrast, darkMode, look.dynamicColor, look.amoled, skin) {
-                // Paper has colours of its own: warm sheets and ink, whatever accent was chosen for the others.
-                if (skin == Skin.PAPER) paperScheme(darkMode, look.highContrast) else lookScheme(this@MainActivity, look)
+                // The sheet looks have colours of their own, whatever accent was chosen for the others.
+                skin.sheet?.schemeFor(darkMode, look.highContrast) ?: lookScheme(this@MainActivity, look)
             }
             // edge-to-edge 시스템 바의 아이콘도 앱 모드와 동시에 바꿉니다.
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
-                    isAppearanceLightStatusBars = !darkMode
-                    isAppearanceLightNavigationBars = !darkMode
+                    val darkBars = darkMode || skin.sheet?.alwaysDark == true
+                    isAppearanceLightStatusBars = !darkBars
+                    isAppearanceLightNavigationBars = !darkBars
                 }
             }
             // The look reaches Material's own components through the theme, so
             // dialogs, menus and cards follow it without a call site knowing.
             MaterialTheme(
-                colorScheme = skinColors(scheme, look, skin),
-                typography = remember(skin) { chromeTypography().let { if (skin == Skin.PAPER) paperTypography(it) else it } },
-                shapes = if (skin == Skin.PAPER) PAPER_SHAPES else Ui.shapes,
+                // Noir's chrome is dark whatever the theme: its text is inked as the dark theme's is.
+                colorScheme = skinColors(scheme, if (skin.sheet?.alwaysDark == true) look.copy(themeMode = AppThemeMode.DARK) else look, skin),
+                typography = remember(skin) { chromeTypography().let { base -> skin.sheet?.type?.invoke(base) ?: base } },
+                shapes = skin.sheet?.shapes ?: Ui.shapes,
             ) {
             ProvideSkin(skin, look, onLiquidStyle = { style ->
                 val next = look.copy(liquidStyle = style)

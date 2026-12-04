@@ -27,6 +27,10 @@ enum class Skin(val label: String, val blurb: String) {
         "Paper",
         "Ink on paper: flat warm sheets with a pen-drawn outline and a hard shadow, small corners and serif titles.",
     ),
+    FOLIO("Folio", "White paper and hairline rules, no shadow at all: a fine notebook, its titles in a light serif."),
+    SLATE("Slate", "Cool blue-grey sheets lit along their top edge, resting low, with a brass accent."),
+    LINEN("Linen", "Warm cloth with no outline and a wide, soft shadow; round corners and a sage accent."),
+    NOIR("Noir", "Charcoal tools over the page whatever the theme, with an amber accent and narrow bold titles."),
     ;
 
     companion object {
@@ -49,7 +53,7 @@ enum class Skin(val label: String, val blurb: String) {
 
 /** A look whose chrome is solid sheets, drawing nothing from the page behind: Material and Paper. */
 val Skin.isSolid: Boolean
-    get() = this == Skin.MATERIAL || this == Skin.PAPER
+    get() = this == Skin.MATERIAL || sheet != null
 
 /** The skin that bends the page behind it rather than only blurring it. */
 val Skin.isRefractive: Boolean

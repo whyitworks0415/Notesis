@@ -165,13 +165,18 @@ internal fun SkinPreview(skin: Skin, modifier: Modifier, style: LiquidStyle = Li
         val radius = CornerRadius(bar.height / 2f)
         when (skin) {
             Skin.MATERIAL -> drawRoundRect(surface, bar.topLeft, bar.size, radius)
-            // A cream sheet with an ink outline and a hard shadow to the lower right, its corners small.
-            Skin.PAPER -> {
-                val small = CornerRadius(4.dp.toPx())
-                val off = Offset(3.dp.toPx(), 3.dp.toPx())
-                drawRoundRect(Color(0xFF1D1A16), bar.topLeft + off, bar.size, small)
-                drawRoundRect(Color(0xFFFBF8F1), bar.topLeft, bar.size, small)
-                drawRoundRect(Color(0xFF1D1A16), bar.topLeft, bar.size, small, style = Stroke(1.5.dp.toPx()))
+            // A sheet as the look draws it: its shadow, its body, its outline, its corners.
+            Skin.PAPER, Skin.FOLIO, Skin.SLATE, Skin.LINEN, Skin.NOIR -> {
+                val look = skin.sheet!!
+                val (body, line, _) = sheetPreviewColors(look)
+                val r = CornerRadius(minOf(look.corner.dp.toPx(), bar.height / 2f))
+                when (look.shadow) {
+                    SheetShadow.HARD -> drawRoundRect(line, bar.topLeft + Offset(3.dp.toPx(), 3.dp.toPx()), bar.size, r)
+                    SheetShadow.SOFT -> drawRoundRect(Color.Black.copy(alpha = 0.12f), bar.topLeft + Offset(0f, 2.dp.toPx()), bar.size, r)
+                    SheetShadow.NONE -> Unit
+                }
+                drawRoundRect(body, bar.topLeft, bar.size, r)
+                if (look.line > 0.dp) drawRoundRect(line, bar.topLeft, bar.size, r, style = Stroke(look.line.toPx()))
             }
             Skin.GLASSMORPHISM -> {
                 drawRoundRect(Color.White.copy(alpha = 0.55f), bar.topLeft, bar.size, radius)
@@ -210,7 +215,7 @@ internal fun SkinPreview(skin: Skin, modifier: Modifier, style: LiquidStyle = Li
         }
         // The tools, the first one picked, in Mornye's red where that is the look.
         val picked = when {
-            skin == Skin.PAPER -> Color(0xFFC24E2C)
+            skin.sheet != null -> sheetPreviewColors(skin.sheet!!).third
             skin != Skin.LIQUID_GLASS -> accent
             style == LiquidStyle.MORNYE -> Color(MornyeAccent.RED.light)
             style == LiquidStyle.IOS -> Color(MornyeAccent.BLUE.light)

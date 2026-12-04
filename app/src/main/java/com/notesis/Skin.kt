@@ -193,9 +193,8 @@ internal fun chromeCorner(): Dp =
     LocalSkinSettings.current.let {
         when (LocalSkin.current) {
             Skin.LIQUID_GLASS -> it.glassCorner
-            // Paper's sheets keep small corners whatever the slider says: it is what makes it paper.
-            Skin.PAPER -> minOf(it.corner, PAPER_CORNER)
-            else -> it.corner
+            // The sheet looks keep their own corners whatever the slider says: it is part of what each one is.
+            else -> LocalSkin.current.sheet?.let { look -> minOf(it.corner, look.corner) } ?: it.corner
         }
     }.coerceIn(SkinSettings.CORNER_RANGE).dp
 
@@ -204,7 +203,7 @@ fun Skin.tokens(): SkinTokens = when (this) {
     // Every skin rounds its chrome by the one corner the person chose, so the
     // toolbar, its popups and the panels have the same outline whichever skin
     // is on; only what they are made of changes. See [chromeCorner].
-    Skin.MATERIAL, Skin.PAPER -> SkinTokens(
+    Skin.MATERIAL, Skin.PAPER, Skin.FOLIO, Skin.SLATE, Skin.LINEN, Skin.NOIR -> SkinTokens(
         corner = chromeCorner(),
         fillAlpha = 1f,
         rim = null,
@@ -417,10 +416,10 @@ fun SkinSurface(
     // Sidebars are solid (0.99.31) until their own blur or frost is set; then
     // they are glass with those, as the setting promises.
     val solidSidebar = sidebar && !look.hasOwnGlass(ChromeRole.SIDEBAR)
-    if (skin == Skin.PAPER) {
-        // A sheet of paper, the sidebars too: solid, so the page behind is never drawn for it.
+    skin.sheet?.let { sheetLook ->
+        // A sheet, the sidebars too: solid, so the page behind is never drawn for it.
         val scheme = MaterialTheme.colorScheme
-        Box(modifier.paperSheet(shape, if (sidebar) scheme.surface else scheme.surfaceContainerLow, shadow = !flush && !sidebar)) {
+        Box(modifier.sheet(sheetLook, shape, if (sidebar) scheme.surface else scheme.surfaceContainerLow, shadow = !flush && !sidebar)) {
             CompositionLocalProvider(
                 LocalContentColor provides scheme.onSurface,
                 LocalBackdrop provides NoBackdrop,
@@ -509,9 +508,9 @@ internal fun Modifier.skinMaterial(
                 .background(if (panel) scheme.surfaceContainerHigh else scheme.surfaceContainerLow)
                 .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.6f), shape)
         }
-        Skin.PAPER -> {
+        Skin.PAPER, Skin.FOLIO, Skin.SLATE, Skin.LINEN, Skin.NOIR -> {
             val scheme = MaterialTheme.colorScheme
-            this.paperSheet(shape, if (panel) scheme.surfaceContainerLow else scheme.surface, shadow = shadow)
+            this.sheet(skin.sheet!!, shape, if (panel) scheme.surfaceContainerLow else scheme.surface, shadow = shadow)
         }
         Skin.GLASSMORPHISM -> this
             .frostedGlass(skin.tokens(), shape, shadow = shadow,
@@ -529,14 +528,7 @@ internal fun Modifier.skinShadow(shape: Shape, panel: Boolean = false): Modifier
     if (!LocalSkinSettings.current.shadows) return this
     return when (val skin = LocalSkin.current) {
         Skin.MATERIAL -> shadow(if (panel) 6.dp else 3.dp, shape, clip = false)
-        Skin.PAPER -> MaterialTheme.colorScheme.let { scheme ->
-            val shade = if (scheme.surface.luminance() < 0.5f) Color.Black.copy(alpha = 0.7f) else scheme.onSurface.copy(alpha = 0.9f)
-            drawBehind {
-                val off = PAPER_SHADOW.toPx()
-                val outline = shape.createOutline(size, layoutDirection, this)
-                translate(off, off) { drawOutline(outline, shade) }
-            }
-        }
+        Skin.PAPER, Skin.FOLIO, Skin.SLATE, Skin.LINEN, Skin.NOIR -> sheetShadow(skin.sheet!!, shape)
         Skin.GLASSMORPHISM -> shadow(skin.tokens().shadow, shape, clip = false)
         // Round the glass, never under it; see [glassShadow].
         Skin.LIQUID_GLASS -> glassShadow(LocalSkinSettings.current.let { look ->
@@ -741,7 +733,7 @@ private fun pathOf(
 fun skinEdge(shape: Shape): Modifier {
     val skin = LocalSkin.current
     if (skin == Skin.MATERIAL) return Modifier
-    if (skin == Skin.PAPER) return paperEdge(shape)
+    skin.sheet?.let { return sheetEdge(it, shape) }
     return Modifier.glassEdge(skin.tokens(), shape)
 }
 

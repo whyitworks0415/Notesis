@@ -29,24 +29,26 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Paper's sheets, bars, buttons and titles, light and dark, as the theme and the chrome draw them together. */
+/** Each sheet look's panels, bars, buttons and titles, light and dark, as the theme and the chrome draw them together. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w900dp-h560dp-xhdpi")
-class PaperLookScreenshotTest {
+class SheetLookScreenshotTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun shoot(name: String, mode: AppThemeMode) {
+    private fun shoot(name: String, skin: Skin, mode: AppThemeMode) {
         val look = SkinSettings(themeMode = mode, dynamicColor = false)
+        val sheet = skin.sheet!!
         compose.setContent {
-            val scheme = paperScheme(mode == AppThemeMode.DARK, false)
-            MaterialTheme(colorScheme = skinColors(scheme, look, Skin.PAPER), typography = paperTypography(chromeTypography()),
-                shapes = PAPER_SHAPES) {
-                ProvideSkin(Skin.PAPER, look) {
+            val scheme = sheet.schemeFor(mode == AppThemeMode.DARK, false)
+            val inked = if (sheet.alwaysDark) look.copy(themeMode = AppThemeMode.DARK) else look
+            MaterialTheme(colorScheme = skinColors(scheme, inked, skin), typography = sheet.type(chromeTypography()),
+                shapes = sheet.shapes) {
+                ProvideSkin(skin, look) {
                     CompositionLocalProvider(LocalMotionAllowed provides false) {
                         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(24.dp)) {
                             Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                                Text("Library", style = MaterialTheme.typography.headlineLarge)
+                                Text("Library · ${skin.label}", style = MaterialTheme.typography.headlineLarge)
                                 Row(Modifier.skinMaterial(RoundedCornerShape(50)).padding(horizontal = 16.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                     listOf("Pen", "Marker", "Eraser", "Lasso", "Text").forEach { Text(it) }
@@ -74,6 +76,13 @@ class PaperLookScreenshotTest {
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/$name.png")
     }
 
-    @Test fun light() = shoot("paper_light", AppThemeMode.LIGHT)
-    @Test fun dark() = shoot("paper_dark", AppThemeMode.DARK)
+    @Test fun paper() { shoot("sheet_paper_light", Skin.PAPER, AppThemeMode.LIGHT) }
+    @Test fun paperDark() { shoot("sheet_paper_dark", Skin.PAPER, AppThemeMode.DARK) }
+    @Test fun folio() { shoot("sheet_folio_light", Skin.FOLIO, AppThemeMode.LIGHT) }
+    @Test fun folioDark() { shoot("sheet_folio_dark", Skin.FOLIO, AppThemeMode.DARK) }
+    @Test fun slate() { shoot("sheet_slate_light", Skin.SLATE, AppThemeMode.LIGHT) }
+    @Test fun slateDark() { shoot("sheet_slate_dark", Skin.SLATE, AppThemeMode.DARK) }
+    @Test fun linen() { shoot("sheet_linen_light", Skin.LINEN, AppThemeMode.LIGHT) }
+    @Test fun linenDark() { shoot("sheet_linen_dark", Skin.LINEN, AppThemeMode.DARK) }
+    @Test fun noir() { shoot("sheet_noir", Skin.NOIR, AppThemeMode.LIGHT) }
 }

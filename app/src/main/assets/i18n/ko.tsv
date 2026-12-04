@@ -2166,3 +2166,15 @@ Get Termux from GitHub	GitHub에서 Termux 받기
 1. Copy the setup script, then open Termux.\n2. Paste it, press Enter and wait until it says done.\n3. Type notesis-agents and the agent's name, such as notesis-agents claude; notesis-agents alone opens Debian.\nIf it stops, it says where: run bash ~/.notesis-setup/setup.sh to try again. Its log is ~/.notesis-setup/setup.log.	1. 설정 스크립트를 복사하고 Termux를 엽니다.\n2. 붙여 넣고 Enter를 누른 뒤 done이 나올 때까지 기다립니다.\n3. notesis-agents 뒤에 에이전트 이름을 붙여 칩니다. 예: notesis-agents claude. notesis-agents만 치면 Debian으로 들어갑니다.\n중간에 멈추면 어디서 멈췄는지 알려 줍니다. bash ~/.notesis-setup/setup.sh로 다시 돌리면 되고, 기록은 ~/.notesis-setup/setup.log에 있습니다.
 Paper panels are solid	종이 모양의 패널은 불투명합니다
 Ink on paper: flat warm sheets with a pen-drawn outline and a hard shadow, small corners and serif titles.	종이에 잉크: 따뜻한 색의 평평한 종이 판에 펜으로 그린 듯한 테두리와 또렷한 그림자, 작은 모서리, 세리프 제목.
+Folio	Folio
+Slate	Slate
+Linen	Linen
+Noir	Noir
+White paper and hairline rules, no shadow at all: a fine notebook, its titles in a light serif.	흰 종이에 아주 가는 선만, 그림자 없이: 고급 노트처럼, 제목은 가는 세리프 글꼴.
+Cool blue-grey sheets lit along their top edge, resting low, with a brass accent.	차가운 청회색 판, 위쪽 가장자리에 은은한 빛, 낮게 깔린 그림자, 황동색 강조색.
+Warm cloth with no outline and a wide, soft shadow; round corners and a sage accent.	테두리 없는 따뜻한 천 느낌, 넓고 부드러운 그림자, 둥근 모서리, 세이지 그린 강조색.
+Charcoal tools over the page whatever the theme, with an amber accent and narrow bold titles.	테마와 상관없이 페이지 위의 도구는 숯색, 호박색 강조색, 좁고 굵은 제목.
+Folio panels are solid	Folio 모양의 패널은 불투명합니다
+Slate panels are solid	Slate 모양의 패널은 불투명합니다
+Linen panels are solid	Linen 모양의 패널은 불투명합니다
+Noir panels are solid	Noir 모양의 패널은 불투명합니다
