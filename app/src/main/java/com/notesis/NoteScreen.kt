@@ -1580,10 +1580,13 @@ internal fun NoteScreen(
                     if (liquidBackdrop != null) {
                         Modifier.captureLiquidGlassBackdrop(
                             liquidBackdrop,
-                            // Pause only while the pen is writing or chrome is animating; keep live
-                            // 1:1 reflections while panning/scrolling the page so glass never freezes or shifts.
+                            // Held while the pen writes and in the settle after each stroke, not only during
+                            // it: re-recording the whole page in every gap between strokes, and every glass
+                            // pane working its lens and blur out again over it, landed on the next stroke's
+                            // first frames and made the pen heavier than under Material. Panning stays live.
                             paused = { !turnStale() &&
-                                (InteractionGovernor.observed == Interaction.WRITING || ChromeMotion.busy ||
+                                (InteractionGovernor.observed == Interaction.WRITING ||
+                                    InteractionGovernor.observed == Interaction.SETTLING || ChromeMotion.busy ||
                                     (sharedScreen && !WindowFocus.focused)) },
                             source = pageBackdrop,
                         )

@@ -326,6 +326,7 @@ internal fun mornyeScheme(base: ColorScheme, accentArgb: Int, dark: Boolean): Co
  */
 internal fun lookScheme(context: Context?, skin: Skin, look: SkinSettings): ColorScheme {
     val dark = look.themeMode == AppThemeMode.DARK
+    if (skin == Skin.PAPER) return paperScheme(dark, look.highContrast)
     // iOS takes Mornye's colours too - iOS's grouped greys and an accent of
     // its own, blue unless another is chosen.
     if (skin == Skin.LIQUID_GLASS && look.liquidStyle != LiquidStyle.NOTESIS) {

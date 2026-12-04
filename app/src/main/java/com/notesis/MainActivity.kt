@@ -337,8 +337,9 @@ class MainActivity : ComponentActivity() {
             // the accent changes: forty tones is forty bisections, which is
             // nothing once and not nothing on every recomposition.
             val darkMode = look.themeMode == AppThemeMode.DARK
-            val scheme = remember(look.accent, look.highContrast, darkMode, look.dynamicColor, look.amoled) {
-                lookScheme(this@MainActivity, look)
+            val scheme = remember(look.accent, look.highContrast, darkMode, look.dynamicColor, look.amoled, skin) {
+                // Paper has colours of its own: warm sheets and ink, whatever accent was chosen for the others.
+                if (skin == Skin.PAPER) paperScheme(darkMode, look.highContrast) else lookScheme(this@MainActivity, look)
             }
             // edge-to-edge 시스템 바의 아이콘도 앱 모드와 동시에 바꿉니다.
             SideEffect {
@@ -351,8 +352,8 @@ class MainActivity : ComponentActivity() {
             // dialogs, menus and cards follow it without a call site knowing.
             MaterialTheme(
                 colorScheme = skinColors(scheme, look, skin),
-                typography = remember { chromeTypography() },
-                shapes = Ui.shapes,
+                typography = remember(skin) { chromeTypography().let { if (skin == Skin.PAPER) paperTypography(it) else it } },
+                shapes = if (skin == Skin.PAPER) PAPER_SHAPES else Ui.shapes,
             ) {
             ProvideSkin(skin, look, onLiquidStyle = { style ->
                 val next = look.copy(liquidStyle = style)

@@ -751,7 +751,7 @@ private fun IconsGroup() {
 private fun PanelsGroup(skin: Skin, settings: SkinSettings, onChange: (SkinSettings) -> Unit) {
     val defaults = SkinSettings()
     SettingsSectionHeader("Glass by window type")
-    val solidStyle = if (skin == Skin.MATERIAL) "Material panels are solid" else null
+    val solidStyle = if (skin.isSolid) "${skin.label} panels are solid" else null
     val roleOrder = listOf(ChromeRole.TOOLBAR, ChromeRole.SIDEBAR, ChromeRole.POPUP, ChromeRole.BUTTON)
     var selectedRoleIndex by remember { mutableIntStateOf(0) }
     val activeRole = roleOrder[selectedRoleIndex]
@@ -788,7 +788,7 @@ private fun PanelsGroup(skin: Skin, settings: SkinSettings, onChange: (SkinSetti
     AppearanceSlider("Frost", "%.0f%%".format(settings.frost * 100), settings.frost, 0f..1f,
         step = 0.01f, default = defaults.frost,
         note = "How much the page behind is blurred, and how much colour comes through the blur.",
-        disabledReason = if (skin == Skin.MATERIAL) "Material panels are solid" else null,
+        disabledReason = if (skin.isSolid) "${skin.label} panels are solid" else null,
     ) { onChange(settings.withFrost(it)) }
     if (skin == Skin.LIQUID_GLASS) {
         AppearanceSlider("Transparency", "%.0f%%".format(settings.transparency * 100), settings.transparency, 0f..1f,

@@ -23,6 +23,10 @@ enum class Skin(val label: String, val blurb: String) {
         "Liquid glass",
         "A lens that bends the page. The selection glides after your fingertip.",
     ),
+    PAPER(
+        "Paper",
+        "Ink on paper: flat warm sheets with a pen-drawn outline and a hard shadow, small corners and serif titles.",
+    ),
     ;
 
     companion object {
@@ -42,6 +46,10 @@ enum class Skin(val label: String, val blurb: String) {
         private const val SAVED_BEFORE_RENAME = "SPOTIGLASS"
     }
 }
+
+/** A look whose chrome is solid sheets, drawing nothing from the page behind: Material and Paper. */
+val Skin.isSolid: Boolean
+    get() = this == Skin.MATERIAL || this == Skin.PAPER
 
 /** The skin that bends the page behind it rather than only blurring it. */
 val Skin.isRefractive: Boolean
