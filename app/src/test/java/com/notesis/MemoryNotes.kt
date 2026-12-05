@@ -58,6 +58,16 @@ internal class MemoryNotes : NoteWorkspace {
     override fun restore(id: String) { trash -= id }
     override fun inkCount(id: String, page: Page) = ink[page.id] ?: 0
     override fun textBox(id: String, content: TextBoxContent) = PageImage("img", 0f, 0f, 200f, 50f, content)
+    /** Handwriting as one short stroke per letter, half the size wide, a line per \n. */
+    override fun handwriting(text: String, font: HandFont, size: Float, wrapWidth: Float, lineSpacing: Float): HandwrittenText {
+        val lines = text.split('\n')
+        val strokes = lines.flatMapIndexed { row, line ->
+            line.filter { !it.isWhitespace() }.mapIndexed { n, _ ->
+                listOf(floatArrayOf(n * size / 2, size + row * size * lineSpacing), floatArrayOf(n * size / 2 + 4, size * 0.4f + row * size * lineSpacing))
+            }
+        }
+        return HandwrittenText(strokes, lines.maxOf { it.length } * size / 2, size + (lines.size - 1) * size * lineSpacing + size * 0.35f, 2f)
+    }
     override fun addInk(id: String, document: Document, page: Page, lines: List<List<FloatArray>>, color: Int, width: Float): Int {
         ink[page.id] = (ink[page.id] ?: 0) + lines.size; return lines.size
     }

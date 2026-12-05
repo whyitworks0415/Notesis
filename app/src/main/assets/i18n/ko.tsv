@@ -2178,3 +2178,10 @@ Folio panels are solid	Folio 모양의 패널은 불투명합니다
 Slate panels are solid	Slate 모양의 패널은 불투명합니다
 Linen panels are solid	Linen 모양의 패널은 불투명합니다
 Noir panels are solid	Noir 모양의 패널은 불투명합니다
+Pen script	펜 손글씨
+Rounded hand	둥근 손글씨
+Marker hand	마커 손글씨
+Write by hand on page {1} of “{0}”: “{2}”	“{0}” {1}쪽에 손글씨로 쓰기: “{2}”
+Write by hand beside the pages of “{0}”: “{1}”	“{0}” 페이지 밖에 손글씨로 쓰기: “{1}”
+Write neatly on a page	페이지에 깔끔하게 쓰기
+Adds text or handwriting to a page so it reads well, then checks it.	읽기 좋게 글이나 손글씨를 페이지에 넣고, 넣은 뒤 확인합니다.

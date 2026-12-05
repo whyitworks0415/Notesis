@@ -104,6 +104,8 @@ internal val TEXT_FONTS = listOf(
     "" to "Default", "serif" to "Serif", "monospace" to "Monospace", "sans-serif-condensed" to "Condensed",
     "sans-serif-light" to "Light", "sans-serif-medium" to "Medium", "sans-serif-black" to "Black", "casual" to "Casual",
     "cursive" to "Cursive", "serif-monospace" to "Typewriter",
+    // Handwriting the app carries (HandFonts.kt), so a typed box can look written.
+    "hand:pen" to "Pen script", "hand:round" to "Rounded hand", "hand:marker" to "Marker hand",
 )
 
 /** The words an agent or the terminal may use for each alignment, the first being the one shown. */
@@ -121,6 +123,7 @@ internal fun fontOf(word: String): String? {
     val w = word.trim().lowercase()
     if (w == "default" || w == "sans" || w == "sans-serif") return ""
     if (w == "mono") return "monospace"
+    HandFont.of(w)?.let { return it.family }
     return TEXT_FONTS.firstOrNull { (family, label) -> family == w || label.lowercase() == w }?.first
 }
 
@@ -192,7 +195,7 @@ internal fun TextBoxContent.typeface(): Typeface {
         italic -> Typeface.ITALIC
         else -> Typeface.NORMAL
     }
-    return if (font.isNotBlank()) Typeface.create(font, style) else Typeface.create(Typeface.DEFAULT, style)
+    return HandFonts.familyFace(font, style)
 }
 
 private fun textPaint(content: TextBoxContent, scale: Float) =

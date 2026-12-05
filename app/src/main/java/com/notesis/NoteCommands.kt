@@ -48,6 +48,8 @@ internal interface NoteWorkspace {
     fun textBox(id: String, content: TextBoxContent): PageImage?
     /** How tall [content] would stand on a page, in page units; 0 when it is not measured (it is never split). */
     fun textHeight(content: TextBoxContent): Float = 0f
+    /** [text] as handwriting in [font]: ink strokes from its own top-left corner, or null where it cannot be drawn. */
+    fun handwriting(text: String, font: HandFont, size: Float, wrapWidth: Float, lineSpacing: Float): HandwrittenText? = null
     /** Adds a stroke along each of [lines] (points as x, y in page units); how many were made. */
     fun addInk(id: String, document: Document, page: Page, lines: List<List<FloatArray>>, color: Int, width: Float): Int
     /** Takes away the strokes touching [area] (left, top, right, bottom), or all with null; how many. */
@@ -493,6 +495,7 @@ internal val COMMAND_USAGE = linkedMapOf(
     "text edit" to "text edit NOTE PAGE|board BOX TEXT [STYLE]   (BOX is its number in text list)",
     "text style" to "text style NOTE PAGE|board BOX STYLE   (STYLE: $TEXT_STYLE_USAGE)",
     "text rm" to "text rm NOTE PAGE|board BOX",
+    "ink write" to "ink write NOTE PAGE|board TEXT [--font pen|round|marker] [--size 12-160] [--x X] [--y Y] [--width W] [--line X] [--color #RRGGBB] [--pen W] [--near PAGE]   (text as handwritten ink; `help writing` first)",
     "ink add" to "ink add NOTE PAGE|board (--path \"M 10 10 L 200 80\" | --points \"x,y x,y; x,y ...\") [--color #RRGGBB] [--width W] [--near PAGE]",
     "ink erase" to "ink erase NOTE PAGE|board (--rect X,Y,W,H | --all) [--near PAGE]",
     "md outline" to "md outline NOTE",
@@ -729,6 +732,7 @@ internal class NoteCommands(private val workspace: NoteWorkspace) {
             "text style" -> styleText(args(TEXT_STYLE_VALUES, TEXT_STYLE_FLAGS), usage)
             "text rm" -> removeText(args(), usage)
             "ink add" -> addInk(args(setOf("path", "points", "color", "width", "near")), usage)
+            "ink write" -> writeInk(args(setOf("font", "size", "x", "y", "width", "line", "color", "pen", "near")), usage)
             "ink erase" -> eraseInk(args(setOf("rect", "near"), setOf("all")), usage)
             "md outline" -> markdownOutline(args(), usage)
             "md links" -> markdownLinks(args(), usage)
@@ -744,6 +748,8 @@ internal class NoteCommands(private val workspace: NoteWorkspace) {
 
     private fun help(rest: List<String>): Done {
         val wanted = rest.joinToString(" ")
+        // How to write on a page neatly: the skill every agent is pointed to before it writes.
+        if (wanted == "writing") return Done(JSONObject().put("writing", WRITING_SKILL))
         val shown = if (wanted.isBlank()) COMMAND_USAGE.values.toList()
             else COMMAND_USAGE.filterKeys { it.startsWith(wanted) }.values.toList().ifEmpty {
                 throw CommandError("There is no command \"$wanted\".", code = "UNKNOWN_COMMAND")
@@ -1362,6 +1368,59 @@ internal class NoteCommands(private val workspace: NoteWorkspace) {
         JSONObject().put("page", index + 1).put("strokes", made)
     }
 
+    /**
+     * Text written as ink in a handwriting font (Handwriting.kt): each letter
+     * drawn with the pen from its template, wrapped to the width given or to
+     * the page, so it can be erased, lassoed and undone like any ink.
+     */
+    private fun writeInk(args: Args, usage: String): Done = changePages(args, usage, "write by hand") { document ->
+        val word = args.positional.getOrNull(1) ?: throw CommandError("Give the page, or board for off the pages.", usage)
+        val text = unescapeText(args.positional.drop(2).joinToString(" ")).trim()
+        if (text.isEmpty()) throw CommandError("Give the text to write.", usage)
+        if (text.length > MAX_HAND_TEXT) {
+            throw CommandError("Handwriting takes up to $MAX_HAND_TEXT characters a line; for longer text use `text add ... --font pen`.")
+        }
+        val font = args.text("font")?.let { HandFont.of(it) ?: throw CommandError("--font is pen, round or marker.") } ?: HandFont.PEN
+        val size = args.float("size", 12f..160f) ?: HAND_SIZE
+        val lineSpacing = args.float("line", 0.9f..3f) ?: HAND_LINE
+        val color = args.text("color")?.let(::commandColor) ?: HAND_INK
+        val id = meta(args).id
+        fun write(wrap: Float) = workspace.handwriting(text, font, size, wrap, lineSpacing)
+            ?: throw CommandError("Handwriting cannot be drawn here.", code = "NOT_SUPPORTED")
+        if (isBoard(word)) {
+            val near = args.text("near")?.let { pageIndex(it, document.pages.size) } ?: 0
+            val (dx, dy) = boardOrigin(args, document)
+            val x = args.float("x", -MAX_BOARD_REACH..MAX_BOARD_REACH) ?: (document.pages[near].width + TEXT_MARGIN)
+            val y = args.float("y", -MAX_BOARD_REACH..MAX_BOARD_REACH) ?: 0f
+            val written = write(args.float("width", 40f..MAX_BOARD_TEXT_WIDTH) ?: BOARD_TEXT_WIDTH)
+            val placed = written.strokes.map { line -> line.map { floatArrayOf(it[0] + x + dx, it[1] + y + dy) } }
+            if (placed.any { line -> line.any { abs(it[0]) > MAX_BOARD_REACH || abs(it[1]) > MAX_BOARD_REACH } }) {
+                throw CommandError("That is too far off the pages.")
+            }
+            val made = workspace.addInk(id, document, document.board, placed, color, args.float("pen", 0.3f..12f) ?: written.penWidth)
+            return@changePages handJson("board", made, x, y, written)
+        }
+        val index = pageIndex(word, document.pages.size)
+        val page = document.pages[index]
+        val x = args.float("x", 0f..page.width) ?: TEXT_MARGIN
+        val y = args.float("y", 0f..page.height) ?: (page.images.maxOfOrNull { it.y + it.height }?.plus(TEXT_GAP) ?: TEXT_MARGIN)
+        val wrap = (args.float("width", 40f..page.width) ?: (page.width - x - TEXT_MARGIN)).coerceAtMost(maxOf(40f, page.width - x))
+        val written = write(wrap)
+        if (y + written.height > page.height) {
+            throw CommandError("It does not fit: it would end at y ${(y + written.height).clean()}, below the page's ${page.height.clean()}. " +
+                "Give a smaller --size, a higher --y, or write the rest on the next page.", code = "INVALID")
+        }
+        val placed = written.strokes.map { line -> line.map { floatArrayOf(it[0] + x, it[1] + y) } }
+        val made = workspace.addInk(id, document, page, placed, color, args.float("pen", 0.3f..12f) ?: written.penWidth)
+        handJson(index + 1, made, x, y, written)
+    }
+
+    /** Where handwriting went, how big it is, and where the next line can start. */
+    private fun handJson(page: Any, strokes: Int, x: Float, y: Float, written: HandwrittenText): JSONObject = JSONObject()
+        .put("page", page).put("strokes", strokes).put("x", x.clean()).put("y", y.clean())
+        .put("width", written.width.clean()).put("height", written.height.clean())
+        .put("nextY", (y + written.height + TEXT_GAP).clean())
+
     private fun eraseInk(args: Args, usage: String): Done = changePages(args, usage, "erase ink") { document ->
         val word = args.positional.getOrNull(1) ?: throw CommandError("Give the page, or board for off the pages.", usage)
         val board = isBoard(word)
@@ -1758,6 +1817,11 @@ internal class NoteCommands(private val workspace: NoteWorkspace) {
         const val MAX_TEXT = 4000
         const val MAX_INK_POINTS = 20_000
         const val TEXT_MARGIN = 80f
+        /** Handwriting's defaults: a size that reads at arm's length, lines a third apart, a dark blue ink. */
+        const val HAND_SIZE = 36f
+        const val HAND_LINE = 1.35f
+        const val HAND_INK = 0xFF1F2A44.toInt()
+        const val MAX_HAND_TEXT = 600
         /** How wide a text box off the pages wraps when not told, and the most it may be, in page units. */
         const val BOARD_TEXT_WIDTH = 600f
         const val MAX_BOARD_TEXT_WIDTH = 4000f

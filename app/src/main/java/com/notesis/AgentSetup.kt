@@ -65,6 +65,7 @@ internal fun termuxSetupScript(agents: Set<AgentCli>, url: String, token: String
     require(SAFE_URL.matches(url)) { "Not an address of this server" }
     require(bridge.lines().none { it.trim() == "NOTESIS_BRIDGE" || it.trim() == "NOTESIS_DEBIAN" }) { "The bridge would end the script early" }
     require(AGENT_GUIDE.lines().none { it.trim() in setOf("NOTESIS_GUIDE", "NOTESIS_DEBIAN") } && '\'' !in GUIDE_MERGE_JS) { "The guide would end the script early" }
+    require(claudeWritingSkill().lines().none { it.trim() in setOf("NOTESIS_SKILL", "NOTESIS_DEBIAN") }) { "The writing skill would end the script early" }
     require((ASK_HELPER_SCRIPT.lines() + SESSIONS_SCRIPT.lines() + STREAM_SCRIPT.lines()).none { it.trim() in setOf("NOTESIS_ASK", "NOTESIS_SESSIONS", "NOTESIS_STREAM", "NOTESIS_DEBIAN") }) {
         "A helper would end the script early"
     }
@@ -141,6 +142,11 @@ internal fun termuxSetupScript(agents: Set<AgentCli>, url: String, token: String
             appendLine("if $install && command -v ${agent.command} >/dev/null 2>&1; then")
             when (agent) {
                 AgentCli.CLAUDE -> {
+                    // The writing skill, where Claude Code finds skills: it reads it before writing on a page.
+                    appendLine("  mkdir -p \"\$HOME/.claude/skills/$WRITING_SKILL_NAME\"")
+                    appendLine("  cat > \"\$HOME/.claude/skills/$WRITING_SKILL_NAME/SKILL.md\" <<'NOTESIS_SKILL'")
+                    append(claudeWritingSkill().trimEnd('\n')).append('\n')
+                    appendLine("NOTESIS_SKILL")
                     appendLine("  claude mcp remove --scope user notesis >/dev/null 2>&1 || true")
                     appendLine("  claude mcp add --scope user notesis -- node \"\$BRIDGE\" || FAILED=\"\$FAILED ${agent.label}(connect)\"")
                 }

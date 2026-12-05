@@ -47,6 +47,8 @@ a handwritten page takes `text add NOTE PAGE "TEXT" --md`. In TEXT, \n starts a 
 With --md the text is Markdown and LaTeX: # heading, **bold**, ==mark==, lists, | tables |, ${'$'}x^2${'$'} in a line, ${'$'}${'$'}\frac{a}{b}${'$'}${'$'} on its own.
 Its look: `text style NOTE PAGE BOX --size 40 --align center --line 1.4 --bg #FFF59D ...` (`help text style` lists them);
 `text list` gives each box's number and look. PAGE board puts text beside the pages (--near 3 --x X --y Y, as for ink).
+Handwriting: `ink write NOTE PAGE "TEXT" --font pen` writes the text as real ink in a handwriting font (pen, round, marker).
+Before writing on a page, read `help writing` (notesis_help topic "writing"): sizes, spacing, layout and the check after.
 
 Organise: `folder list`, `tags list`, then `note mv`, `note tag`, `folder new` in one batch, so one `undo` takes it all back.
 
@@ -58,6 +60,11 @@ Hand a file to the terminal: `export NOTE --format pdf --to shared` puts it in D
 internal class AgentPrompt(val name: String, val title: String, val description: String, val noteArgument: Boolean, val text: (String) -> String)
 
 internal val AGENT_PROMPTS = listOf(
+    AgentPrompt("write_neatly", "Write neatly on a page", "Adds text or handwriting to a page so it reads well, then checks it.", true) { note ->
+        "Before you write on the Notesis note \"$note\", read notesis_help with topic \"writing\" and follow it. Look at the page with " +
+            "`page image` first, write in the free space with `ink write` for short handwriting or `text add --md` for longer text, " +
+            "then look again and fix anything that overlaps or is hard to read."
+    },
     AgentPrompt("build_toc_from_pdf", "Outline a PDF note", "Sets a PDF note's outline from its bookmarks or its contents page.", true) { note ->
         "Set the outline (table of contents) of the Notesis note \"$note\" from its PDF. Start with `pdf info $note`. " +
             "If the PDF has bookmarks, use `toc import-pdf`. If not, read its contents page with `pdf text`, then set every entry " +

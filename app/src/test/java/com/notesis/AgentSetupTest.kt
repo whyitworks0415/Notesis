@@ -144,6 +144,8 @@ class AgentSetupTest {
             assertEquals("node", agy.getString("command"))
             assertEquals(bridgePath, agy.getJSONArray("args").getString(0))
             assertEquals(1, File(home, ".bashrc").readLines().count { it.contains(".local/bin") })
+            // Claude Code's writing skill, once, where it looks for skills.
+            assertEquals(claudeWritingSkill(), File(home, ".claude/skills/notesis-writing/SKILL.md").readText())
             val opencode = JSONObject(File(home, ".config/opencode/opencode.json").readText()).getJSONObject("mcp").getJSONObject("notesis")
             assertEquals("local", opencode.getString("type"))
             assertEquals(bridgePath, opencode.getJSONArray("command").getString(1))

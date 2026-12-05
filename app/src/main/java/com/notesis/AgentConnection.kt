@@ -93,6 +93,10 @@ internal fun deviceAddresses(): List<String> = runCatching {
  */
 internal fun agentHelp(topic: String = ""): String = buildString {
     val wanted = topic.trim().lowercase()
+    if (wanted == "writing" || wanted == "style") {
+        append(WRITING_SKILL).append('\n')
+        return@buildString
+    }
     if (wanted == "recipes") {
         append(AGENT_GUIDE.substringAfter("## Recipes").let { "Recipes" + it }).append('\n')
         return@buildString

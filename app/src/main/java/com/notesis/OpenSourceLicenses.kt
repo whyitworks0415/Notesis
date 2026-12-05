@@ -33,6 +33,13 @@ private const val APACHE = "licenses/Apache-2.0.txt"
  */
 internal val OPEN_SOURCE_COMPONENTS = listOf(
     OpenSourceComponent(
+        "Nanum Pen Script · Gaegu · Single Day (handwriting fonts)",
+        "NHN Corporation · The Gaegu Project Authors · DXKorea Inc.",
+        "SIL Open Font License 1.1",
+        "https://fonts.google.com",
+        listOf("licenses/OFL-1.1.txt"),
+    ),
+    OpenSourceComponent(
         "AndroidX · Jetpack Compose · Ink · Motion Prediction",
         "The Android Open Source Project",
         "Apache License 2.0",

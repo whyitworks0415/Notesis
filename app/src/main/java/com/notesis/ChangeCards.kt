@@ -95,6 +95,9 @@ internal fun describeCommand(words: List<String>, notes: List<NoteMeta>): Change
             listOf(title, snippet(positional.drop(2).joinToString(" "))), true)
             else ChangeLine("Add text to page {1} of “{0}”: “{2}”",
             listOf(title, page(1), snippet(positional.drop(2).joinToString(" "))), true)
+        "ink write" -> if (page(1).equals("board", true)) ChangeLine("Write by hand beside the pages of “{0}”: “{1}”",
+            listOf(title, snippet(positional.drop(2).joinToString(" "))), true)
+            else ChangeLine("Write by hand on page {1} of “{0}”: “{2}”", listOf(title, page(1), snippet(positional.drop(2).joinToString(" "))), true)
         "ink add" -> if (page(1).equals("board", true)) ChangeLine("Draw beside the pages of “{0}”", listOf(title), true)
             else ChangeLine("Draw on page {1} of “{0}”", listOf(title, page(1)), true)
         "ink erase" -> if (page(1).equals("board", true)) ChangeLine("Erase ink beside the pages of “{0}”", listOf(title), true) else
