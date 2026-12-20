@@ -1156,6 +1156,7 @@ class InkCanvasView @JvmOverloads constructor(
     internal var activeStylusPointer: Int? = null
     @Volatile internal var activeStrokeId: InProgressStrokeId? = null
     internal var activePage: Page? = null
+    internal var predictingStroke = false
     internal var lastStylusX = Float.NaN
     internal var lastStylusY = Float.NaN
     internal var lastStylusDx = 0f
@@ -3573,7 +3574,7 @@ class InkCanvasView @JvmOverloads constructor(
             if (!isFocused && hasKeysKeyboard()) requestFocus()
         }
         if (activeStylusPointer == null && eyedropper.onTouch(event)) return true
-        val stylus = event.getToolType(event.actionIndex) == MotionEvent.TOOL_TYPE_STYLUS
+        val stylus = isPenTool(event.getToolType(event.actionIndex))
         // A pen landing while fingers still hold the page: the pen wins, and
         // the rest of that hand's events go the pen's way, so the finger
         // gesture would never see its own lift.
@@ -3642,8 +3643,6 @@ class InkCanvasView @JvmOverloads constructor(
     internal var pressureAxisDevice = Int.MIN_VALUE
     internal var pressureAxisKnown: Boolean? = null
 
-    internal var curvePointerProperties = emptyArray<MotionEvent.PointerProperties>()
-    internal var curvePointerCoordinates = emptyArray<MotionEvent.PointerCoords>()
     // ---- inertia ------------------------------------------------------------
 
     internal fun trackVelocity(event: MotionEvent) {

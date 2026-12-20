@@ -549,7 +549,6 @@ internal fun NoteScreen(
     var choosingSplit by remember { mutableStateOf(false) }
     var showStudio by remember { mutableStateOf(false) }
     val screenConfig = LocalConfiguration.current
-    val isPhone = isPhoneLayout(screenConfig.screenWidthDp, screenConfig.screenHeightDp)
     LaunchedEffect(Unit) { AppExperience.init(context) }
     val workspaceSession = remember(note.id) { NoteWorkspaceSession(note.id, store.noteDir(note.id)) }
     val workspaceRenderer = remember(note.id) { WorkspaceCanvasOverlayRenderer() }
@@ -608,6 +607,9 @@ internal fun NoteScreen(
     var noteDrag by remember { mutableStateOf<Offset?>(null) }
     var barSize by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
+    // A docked browser can leave a phone-sized note on a tablet.
+    val isPhone = isPhoneLayout(screenConfig.screenWidthDp, screenConfig.screenHeightDp) ||
+        (containerSize.width > 0 && containerSize.width < PHONE_SHORT_EDGE_DP * density.density)
     // Bumped when a note is made from inside this one - a practice page - so the lists below find it.
     var notesRevision by remember { mutableIntStateOf(0) }
     val otherNotes = remember(note.id, notesRevision) { store.list().filter { it.id != note.id } }
@@ -2169,7 +2171,7 @@ internal fun NoteScreen(
                 .fillMaxHeight(0.70f)
                 .windowInsetsPadding(ChromeInsets)
                 // Beside a bar docked down the right, not under it.
-                .padding(end = 6.dp + if (barRight && barDocked) with(LocalDensity.current) { sideBarWidth.toDp() } + Ui.Space.s else 0.dp),
+                .padding(end = 6.dp + if (!isPhone && barRight && barDocked) with(LocalDensity.current) { sideBarWidth.toDp() } + Ui.Space.s else 0.dp),
         ) {
             PageScrubber(
                 currentPage = currentPage,
@@ -2212,7 +2214,7 @@ internal fun NoteScreen(
         // the bar's own material in the top corner, the height of the bar's
         // tool strip and level with it. Down the side, it heads the bar's
         // column instead. Under the bar, should the bar be carried over it.
-        if (shownToolbarSize > 0 && !collapsed) {
+        if (!isPhone && shownToolbarSize > 0 && !collapsed) {
             // The bar's box sits 12dp in when it floats and against the edge when docked.
             val barInset = if (barDocked) 0.dp else 12.dp
             RoundBarButton(
@@ -2249,6 +2251,31 @@ internal fun NoteScreen(
         // different height at each end.
         val barEdgeGap = with(density) {
             maxOf(ChromeInsets.getTop(this), ChromeInsets.getBottom(this)).toDp()
+        }
+        // Docked and floating bars share the same stacking order, below panels and dialogs.
+        if (!isPhone && barDocked && !collapsed) {
+            toolbar(
+                Modifier.toolbarTurnMorph(barVertical to barRight, toolbarEffects)
+                    .awayUpwards(chromeAway).then(when {
+                    // Docked down the side: against the chosen edge, in the middle of it.
+                    barRight -> Modifier.align(Alignment.CenterEnd)
+                        .padding(end = webOverlap)
+                        .onSizeChanged { sideBarWidth = it.width }
+                        .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.End + WindowInsetsSides.Vertical))
+                        .padding(top = backReserve, end = Ui.Space.s)
+                    barVertical -> Modifier.align(Alignment.CenterStart)
+                        .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical))
+                        .padding(top = backReserve, start = Ui.Space.s)
+                    // Past the way back, when centred it would lie over it.
+                    shownToolbarSize > 0 && barCrowdsBack -> Modifier.align(Alignment.TopStart).padding(start = backReserve)
+                        .glassToolbarAnimatedWidth(floatingBarWidth)
+                        .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.Top))
+                    shownToolbarSize > 0 -> Modifier.align(Alignment.TopCenter).glassToolbarAnimatedWidth(floatingBarWidth)
+                        .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.Top))
+                    else -> Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                }),
+                null,
+            )
         }
         if (!isPhone && !barDocked && !collapsed) {
             toolbar(
@@ -2323,11 +2350,10 @@ internal fun NoteScreen(
                     if (pane != null) pane.onRedo?.invoke() else { canvas?.redo(); edits++ }
                 },
                 onPages = { showPages = !showPages },
-                onSettings = { openSettings(SettingsPage.APPEARANCE) },
+                onSettings = { openSettings(SettingsPage.ROOT) },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
             PhoneNoteBottomDock(
-                screenWidthDp = screenConfig.screenWidthDp,
                 mode = mode,
                 pen = pen,
                 onMode = { picked ->
@@ -3914,30 +3940,6 @@ internal fun NoteScreen(
         }
 
     }
-        if (!isPhone && barDocked && !collapsed) {
-            toolbar(
-                Modifier.toolbarTurnMorph(barVertical to barRight, toolbarEffects)
-                    .awayUpwards(chromeAway).then(when {
-                    // Docked down the side: against the chosen edge, in the middle of it.
-                    barRight -> Modifier.align(Alignment.CenterEnd)
-                        .padding(end = webOverlap)
-                        .onSizeChanged { sideBarWidth = it.width }
-                        .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.End))
-                        .padding(end = Ui.Space.s)
-                    barVertical -> Modifier.align(Alignment.CenterStart)
-                        .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.Start))
-                        .padding(start = Ui.Space.s)
-                    // Past the way back, when centred it would lie over it.
-                    shownToolbarSize > 0 && barCrowdsBack -> Modifier.align(Alignment.TopStart).padding(start = backReserve)
-                        .glassToolbarAnimatedWidth(floatingBarWidth)
-                        .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.Top))
-                    shownToolbarSize > 0 -> Modifier.align(Alignment.TopCenter).glassToolbarAnimatedWidth(floatingBarWidth)
-                        .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.Top))
-                    else -> Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                }),
-                null,
-            )
-        }
     }
 
         if (!webPopup) {

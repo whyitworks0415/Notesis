@@ -23,4 +23,12 @@ class PhoneUiTest {
             assertTrue("Dock overflows $width dp: ${metrics.totalWidthDp()}", metrics.totalWidthDp() <= width.toFloat())
         }
     }
+
+    @Test fun actionColumnsRespectThePaneAndTextSize() {
+        assertTrue(actionGridColumns(320f, 1f, 3, 8f) == 3)
+        assertTrue(actionGridColumns(320f, 1.5f, 3, 8f) == 2)
+        assertTrue(actionGridColumns(280f, 2f, 3, 0f) == 1)
+        assertTrue(actionGridColumns(720f, 1f, 2, 8f) == 2)
+        assertTrue(actionGridColumns(0f, 1f, 0, 8f) == 1)
+    }
 }

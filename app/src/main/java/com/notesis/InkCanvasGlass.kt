@@ -103,7 +103,9 @@ internal class GlassBackdropHost(
     private val winOffset = IntArray(2)
     private val pageVersion = androidx.compose.runtime.mutableIntStateOf(0)
 
+    private var refreshPending = false
     private val deferredGlassRefresh = Runnable {
+        refreshPending = false
         if (isActive()) {
             androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { pageVersion.intValue++ }
         }
@@ -121,17 +123,20 @@ internal class GlassBackdropHost(
         lastPenScreenX = Float.NaN
         lastPenScreenY = Float.NaN
         if (isActive() && glassWatching) {
-            view.removeCallbacks(deferredGlassRefresh)
-            view.postDelayed(deferredGlassRefresh, 24L)
+            cancelGlassRefresh()
+            refreshPending = view.postDelayed(deferredGlassRefresh, 24L)
         }
     }
 
+    // removeCallbacks walks the UI queue. Almost every writing frame has nothing to cancel.
     fun cancelGlassRefresh() {
+        if (!refreshPending) return
         view.removeCallbacks(deferredGlassRefresh)
+        refreshPending = false
     }
 
     fun clearGlassHold() {
-        view.removeCallbacks(deferredGlassRefresh)
+        cancelGlassRefresh()
         glassPacer.reset()
         heldNodes[0] = -1
         heldNodes[1] = -1
@@ -177,7 +182,7 @@ internal class GlassBackdropHost(
         }
         val hold = heldNodes[0] >= 0 && androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { holdBackdrop() }
         val state = InteractionGovernor.state
-        if (state == Interaction.WRITING) view.removeCallbacks(deferredGlassRefresh)
+        if (state == Interaction.WRITING) cancelGlassRefresh()
         val follow = glassFollowsPage(state, LabPerformance.glassFollowsScroll, LabPerformance.glassInk, hold)
         val target = pageNodeToRecord(liveNode, heldNodes[0], heldNodes[1], follow)
         liveNode = target
@@ -206,12 +211,12 @@ internal class GlassBackdropHost(
             )
             when (decision) {
                 is GlassPublishDecision.PublishNow -> {
-                    view.removeCallbacks(deferredGlassRefresh)
+                    cancelGlassRefresh()
                     androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { pageVersion.intValue++ }
                 }
                 is GlassPublishDecision.Defer -> {
-                    view.removeCallbacks(deferredGlassRefresh)
-                    view.postDelayed(deferredGlassRefresh, decision.delayMs)
+                    cancelGlassRefresh()
+                    refreshPending = view.postDelayed(deferredGlassRefresh, decision.delayMs)
                 }
                 is GlassPublishDecision.Skip -> Unit
             }

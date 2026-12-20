@@ -506,7 +506,7 @@ private fun GlassActionButton(
 @Composable
 private fun ActionLabels(label: String, reason: String?, color: Color) {
     Text(label, color = color, style = MaterialTheme.typography.labelSmall,
-        maxLines = 1, overflow = TextOverflow.Ellipsis)
+        maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     if (reason != null) Text(reason, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
         style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
         textAlign = androidx.compose.ui.text.style.TextAlign.Center)
@@ -1308,15 +1308,35 @@ internal fun GlassMenuGrid(
     columns: Int = 2,
     onAction: (GlassToolbarAction) -> Unit = { it.onClick() },
 ) {
-    val across = columns.coerceAtLeast(1)
-    Column(verticalArrangement = Arrangement.spacedBy(Ui.Space.s)) {
-        actions.chunked(across).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Ui.Space.s)) {
-                row.forEach { action ->
-                    GlassActionButton(action.label, action.icon, Modifier.weight(1f), action.selected, action.enabled,
-                        subtitle = action.disabledReason) { onAction(action) }
+    ActionGrid(actions, columns, Ui.Space.s) { action, slot ->
+        GlassActionButton(action.label, action.icon, slot, action.selected, action.enabled,
+            subtitle = action.disabledReason) { onAction(action) }
+    }
+}
+
+internal fun actionGridColumns(widthDp: Float, fontScale: Float, columns: Int, gapDp: Float): Int {
+    val room = ((widthDp + gapDp) / (96f * fontScale.coerceAtLeast(1f) + gapDp)).toInt()
+    return room.coerceIn(1, columns.coerceAtLeast(1))
+}
+
+@Composable
+internal fun ActionGrid(
+    actions: List<GlassToolbarAction>,
+    columns: Int,
+    gap: Dp,
+    item: @Composable (GlassToolbarAction, Modifier) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val across = actionGridColumns(maxWidth.value, LocalDensity.current.fontScale, columns, gap.value)
+        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+            for (start in actions.indices step across) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    repeat(across) { index ->
+                        val action = actions.getOrNull(start + index)
+                        if (action == null) Spacer(Modifier.weight(1f))
+                        else item(action, Modifier.weight(1f))
+                    }
                 }
-                repeat(across - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }

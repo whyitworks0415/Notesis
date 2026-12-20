@@ -12,6 +12,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import org.junit.Assert.assertTrue
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Assert.assertEquals
@@ -91,6 +97,64 @@ class DarkChromeScreenshotTest {
 
     @Test fun materialDark() = show(true, "material-studio-dark")
     @Test fun materialLight() = show(false, "material-studio-light")
+
+    @Test fun compactChromeAtLargeFontKeepsEveryControlReachable() {
+        val look = SkinSettings(themeMode = AppThemeMode.DARK, dynamicColor = false)
+        var selected: EditMode? = null
+        var created = 0
+        var opened = 0
+        compose.setContent {
+            MaterialTheme(colorScheme = skinColors(lookScheme(null, look), look), typography = chromeTypography()) {
+                ProvideSkin(look) {
+                    CompositionLocalProvider(
+                        LocalMotionAllowed provides false,
+                        LocalDensity provides Density(LocalDensity.current.density, 1.6f),
+                    ) {
+                        Column(Modifier.width(320.dp).background(MaterialTheme.colorScheme.background),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            PhoneNoteTopBar("A very long title with many words", "1234 / 5678",
+                                true, true, {}, {}, {}, {}, {})
+                            PhoneNoteBottomDock(
+                                mode = EditMode.PEN, pen = PenStore.DEFAULTS.getValue(EditMode.PEN),
+                                onMode = { selected = it }, onQuickColor = {}, onWidth = {},
+                                onFullPenSettings = {}, onPickImage = {}, onAddText = {}, onLayers = {},
+                                onVoice = {}, onStudio = {}, onAddPage = {},
+                            )
+                            Box(Modifier.padding(horizontal = 16.dp)) {
+                                PhoneHomeBottomBar({ created++ }, {}, {}, {}, false, { opened++ })
+                            }
+                            GlassMenuGrid(listOf(
+                                GlassToolbarAction("Add page", AppIcons.addPage) {},
+                                GlassToolbarAction("New folder", Reicons.Folder) {},
+                                GlassToolbarAction("Quick actions", AppIcons.tools) {},
+                            ), columns = 3)
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        fun checkRow(vararg labels: String) {
+            val bounds = labels.map {
+                compose.onNodeWithContentDescription(L10n.tr(it)).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            }
+            for ((left, right) in bounds.zipWithNext()) {
+                assertTrue("Controls overlap in ${labels.toList()}", left.right <= right.left)
+            }
+        }
+        checkRow("Back", "Undo", "Redo", "Pages", "Settings")
+        checkRow("Pen", "Highlighter", "Eraser", "Lasso", "Text", "Tools")
+        checkRow("Templates", "Appearance", "Search", "New note", "New note · Import")
+        compose.onNodeWithContentDescription(L10n.tr("Eraser")).performClick()
+        compose.onNodeWithContentDescription(L10n.tr("New note")).performClick()
+        compose.onNodeWithContentDescription(L10n.tr("New note · Import")).performClick()
+        compose.runOnIdle {
+            assertEquals(EditMode.ERASE, selected)
+            assertEquals(1, created)
+            assertEquals(1, opened)
+        }
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/compact-chrome-large-text.png")
+    }
 
     private fun checkOpaqueSidebar(dark: Boolean) {
         val skin = Skin.LIQUID_GLASS

@@ -1,6 +1,7 @@
 package com.notesis
 
 import android.app.Activity
+import android.view.MotionEvent
 import android.content.Context
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -48,6 +49,44 @@ class LegacyApiTest {
         assertEquals(INK_PATH_AUTO, store.inkPath)
         store.inkPath = INK_PATH_FRONT
         assertEquals(false, store.compatWetInk)
+    }
+
+    @Test @Config(sdk = [29, 30, 31, 34])
+    fun trimmedBatchKeepsTheStylusBesideAFingerAndDoesNotChangeTheSource() {
+        val props = Array(2) { i -> MotionEvent.PointerProperties().apply {
+            id = i + 5
+            toolType = if (i == 0) MotionEvent.TOOL_TYPE_FINGER else MotionEvent.TOOL_TYPE_STYLUS
+        } }
+        val points = Array(2) { i -> MotionEvent.PointerCoords().apply {
+            x = 10f + i
+            y = 20f
+            pressure = 0.25f
+        } }
+        val event = MotionEvent.obtain(10L, 11L, MotionEvent.ACTION_MOVE, 2, props, points, 0, 0,
+            1f, 1f, 0, 0, android.view.InputDevice.SOURCE_STYLUS, 0)
+        try {
+            points[1].x = 13f
+            event.addBatch(14L, points, 0)
+            points[1].x = 11f
+            event.addBatch(16L, points, 0)
+            val copy = event.copyInkSamples(props, points, first = 1) { _, _ ->
+                points[1].pressure = NEUTRAL_PRESSURE
+            }
+            try {
+                assertEquals(1, copy.historySize)
+                assertEquals(14L, copy.getHistoricalEventTime(0))
+                assertEquals(16L, copy.eventTime)
+                assertEquals(6, copy.getPointerId(1))
+                assertEquals(MotionEvent.TOOL_TYPE_STYLUS, copy.getToolType(1))
+                assertEquals(13f, copy.getHistoricalX(1, 0), 0f)
+                assertEquals(11f, copy.getX(1), 0f)
+                assertEquals(0.25f, copy.getPressure(0), 0f)
+                assertEquals(NEUTRAL_PRESSURE, copy.getHistoricalPressure(1, 0), 0f)
+                assertEquals(NEUTRAL_PRESSURE, copy.getPressure(1), 0f)
+                assertEquals(0.25f, event.getPressure(1), 0f)
+                assertEquals(2, event.historySize)
+            } finally { copy.recycle() }
+        } finally { event.recycle() }
     }
 
     @Test fun motionBlurIsNotBuiltWhereItCannotBeDrawn() {

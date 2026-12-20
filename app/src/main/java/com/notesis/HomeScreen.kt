@@ -1212,6 +1212,7 @@ internal fun HomeScreen(
                 }
             }
         },
+        floatingActionButtonPosition = if (isPhone) androidx.compose.material3.FabPosition.Center else androidx.compose.material3.FabPosition.End,
         floatingActionButton = {
             // Out of the way of the selection's own bar while selecting.
             if (!selectionMode) {
@@ -1223,6 +1224,18 @@ internal fun HomeScreen(
                     NewNoteDial(
                         open = dialOpen,
                         onOpenChange = { dialOpen = it },
+                        phoneBar = if (isPhone) {
+                            {
+                                PhoneHomeBottomBar(
+                                    onNewNote = { dialOpen = false; naming = true },
+                                    onTemplates = { dialOpen = false; libraryHubTab = LibraryHubTab.TEMPLATES },
+                                    onSettings = { dialOpen = false; onSettings() },
+                                    onSearch = { dialOpen = false; libraryHubTab = LibraryHubTab.SEARCH },
+                                    menuOpen = dialOpen,
+                                    onMenu = { dialOpen = !dialOpen },
+                                )
+                            }
+                        } else null,
                         options = listOf(
                             DialOption("New note", Reicons.Edit) { naming = true },
                             DialOption("New note from images", Reicons.AddPhotoAlternate) {
@@ -1747,26 +1760,15 @@ internal fun HomeScreen(
         }
         }
     }
-    // What the library shows: everything in its sections, or one kind alone.
-    // On phones, replace the wide filter bar with a one-thumb action dock.
-    if (!selectionMode) {
-        if (isPhone) {
-            PhoneHomeBottomBar(
-                onNewNote = { naming = true },
-                onTemplates = { libraryHubTab = LibraryHubTab.TEMPLATES },
-                onSettings = onSettings,
-                onSearch = { libraryHubTab = LibraryHubTab.SEARCH },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
-        } else {
-            LibraryFilterBar(
-                selected = libraryFilter,
-                onSelect = { libraryFilter = it; homeStore.libraryFilter = it },
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = Ui.Space.l),
-            )
-        }
+    // Keep the centred filter clear of the creation button on small tablets.
+    if (!selectionMode && !isPhone) {
+        LibraryFilterBar(
+            selected = libraryFilter,
+            onSelect = { libraryFilter = it; homeStore.libraryFilter = it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(start = 88.dp, end = 88.dp, bottom = Ui.Space.l),
+        )
     }
     ClockOverlay()
     when (onboarding) {
@@ -2592,6 +2594,7 @@ internal fun NewNoteDial(
     onOpenChange: (Boolean) -> Unit,
     options: List<DialOption>,
     backupOptions: List<DialOption> = emptyList(),
+    phoneBar: (@Composable () -> Unit)? = null,
 ) {
     var backupOpen by remember(open) { mutableStateOf(false) }
     androidx.activity.compose.BackHandler(enabled = open) { if (backupOpen) backupOpen = false else onOpenChange(false) }
@@ -2603,33 +2606,40 @@ internal fun NewNoteDial(
     val column = backupOptions.map { it to true } + (if (backupOptions.isNotEmpty()) listOf(backupEntry to false) else emptyList()) +
         options.reversed().map { it to false }
     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Ui.Space.m)) {
-        column.forEachIndexed { index, (option, inBackup) ->
-            // The nearest choice comes first and leaves last; the backup ones count from Backup & restore.
-            val fromButton = if (inBackup) backupOptions.size - 1 - index else column.lastIndex - index
-            androidx.compose.animation.AnimatedVisibility(
-                visible = open && (!inBackup || backupOpen),
-                enter = androidx.compose.animation.fadeIn(Ui.Motion.tween(delayMillis = fromButton * DIAL_STAGGER_MS)) +
-                    androidx.compose.animation.slideInVertically(Ui.Motion.tween(delayMillis = fromButton * DIAL_STAGGER_MS)) { it / 2 } +
-                    androidx.compose.animation.scaleIn(Ui.Motion.tween(delayMillis = fromButton * DIAL_STAGGER_MS), initialScale = 0.7f),
-                exit = androidx.compose.animation.fadeOut(Ui.Motion.tween(delayMillis = index * DIAL_STAGGER_MS / 2)) +
-                    androidx.compose.animation.slideOutVertically(Ui.Motion.tween(delayMillis = index * DIAL_STAGGER_MS / 2)) { it / 2 } +
-                    androidx.compose.animation.scaleOut(Ui.Motion.tween(delayMillis = index * DIAL_STAGGER_MS / 2), targetScale = 0.7f),
-            ) {
-                val choose = { if (option === backupEntry) option.onClick() else { onOpenChange(false); option.onClick() } }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Ui.Space.m)) {
-                    SkinSurface(corner = Ui.Corner.chip, role = ChromeRole.POPUP) {
-                        Text(option.label, style = MaterialTheme.typography.labelLarge,
-                            color = if (option === backupEntry && backupOpen) MaterialTheme.colorScheme.primary else Color.Unspecified,
-                            modifier = Modifier.clickable(onClick = choose)
-                                .padding(horizontal = Ui.Space.m, vertical = Ui.Space.s))
+        // Keep the trigger reachable with the backup menu open, even in landscape.
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState(), reverseScrolling = true),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(Ui.Space.s),
+        ) {
+            column.forEachIndexed { index, (option, inBackup) ->
+                // The nearest choice comes first and leaves last; the backup ones count from Backup & restore.
+                val fromButton = if (inBackup) backupOptions.size - 1 - index else column.lastIndex - index
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = open && (option === backupEntry || inBackup == backupOpen),
+                    enter = androidx.compose.animation.fadeIn(Ui.Motion.tween(delayMillis = fromButton * DIAL_STAGGER_MS)) +
+                        androidx.compose.animation.slideInVertically(Ui.Motion.tween(delayMillis = fromButton * DIAL_STAGGER_MS)) { it / 2 } +
+                        androidx.compose.animation.scaleIn(Ui.Motion.tween(delayMillis = fromButton * DIAL_STAGGER_MS), initialScale = 0.7f),
+                    exit = androidx.compose.animation.fadeOut(Ui.Motion.tween(delayMillis = index * DIAL_STAGGER_MS / 2)) +
+                        androidx.compose.animation.slideOutVertically(Ui.Motion.tween(delayMillis = index * DIAL_STAGGER_MS / 2)) { it / 2 } +
+                        androidx.compose.animation.scaleOut(Ui.Motion.tween(delayMillis = index * DIAL_STAGGER_MS / 2), targetScale = 0.7f),
+                ) {
+                    val choose = { if (option === backupEntry) option.onClick() else { onOpenChange(false); option.onClick() } }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Ui.Space.m)) {
+                        SkinSurface(Modifier.weight(1f, fill = false), corner = Ui.Corner.chip, role = ChromeRole.POPUP) {
+                            Text(option.label, style = MaterialTheme.typography.labelLarge,
+                                color = if (option === backupEntry && backupOpen) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                                modifier = Modifier.clickable(onClick = choose)
+                                    .padding(horizontal = Ui.Space.m, vertical = Ui.Space.s))
+                        }
+                        GlassFab(onClick = choose, icon = option.icon, contentDescription = option.label, small = true,
+                            // The two sizes of button share one centre line.
+                            modifier = Modifier.padding(end = 7.dp))
                     }
-                    GlassFab(onClick = choose, icon = option.icon, contentDescription = option.label, small = true,
-                        // The two sizes of button share one centre line.
-                        modifier = Modifier.padding(end = 7.dp))
                 }
             }
         }
-        GlassFab(
+        if (phoneBar != null) phoneBar() else GlassFab(
             onClick = { onOpenChange(!open) },
             icon = Reicons.Add,
             contentDescription = if (open) "Close" else "New note · Import",

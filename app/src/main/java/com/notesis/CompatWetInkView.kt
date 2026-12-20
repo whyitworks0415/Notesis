@@ -848,20 +848,20 @@ internal class CompatWetInkView(context: Context) : FrameLayout(context), Surfac
         for (h in 0 until event.historySize) {
             addSample(wet, wet.real, event.getHistoricalX(index, h), event.getHistoricalY(index, h),
                 event.getHistoricalEventTime(h), event.getHistoricalPressure(index, h),
-                event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, index, h),
-                event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, index, h), track = true)
+                if (wet.hasTilt) event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, index, h) else 0f,
+                if (wet.hasOrientation) event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, index, h) else 0f, track = true)
         }
         addSample(wet, wet.real, event.getX(index), event.getY(index), event.eventTime,
-            event.getPressure(index), event.getAxisValue(MotionEvent.AXIS_TILT, index),
-            event.getAxisValue(MotionEvent.AXIS_ORIENTATION, index), track = true)
+            event.getPressure(index), if (wet.hasTilt) event.getAxisValue(MotionEvent.AXIS_TILT, index) else 0f,
+            if (wet.hasOrientation) event.getAxisValue(MotionEvent.AXIS_ORIENTATION, index) else 0f, track = true)
         wet.predicted.clear()
         if (prediction != null) {
             val p = prediction.findPointerIndex(pointerId).takeIf { it >= 0 } ?: 0
             if (p < prediction.pointerCount) {
                 addSample(wet, wet.predicted, prediction.getX(p), prediction.getY(p),
                     maxOf(prediction.eventTime, wet.lastTime), prediction.getPressure(p),
-                    prediction.getAxisValue(MotionEvent.AXIS_TILT, p),
-                    prediction.getAxisValue(MotionEvent.AXIS_ORIENTATION, p), track = false)
+                    if (wet.hasTilt) prediction.getAxisValue(MotionEvent.AXIS_TILT, p) else 0f,
+                    if (wet.hasOrientation) prediction.getAxisValue(MotionEvent.AXIS_ORIENTATION, p) else 0f, track = false)
             }
         }
         wet.pending = true

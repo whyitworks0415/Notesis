@@ -187,7 +187,7 @@ internal fun SettingsSidebarFrame(
         val springBack = remember { androidx.compose.animation.core.Animatable(0f) }
         val springScope = androidx.compose.runtime.rememberCoroutineScope()
         // The draft as the drag left it, stretched past its widest included.
-        val shown = draft ?: (widthRule(widthDp, screen) + springBack.value)
+        val shown = if (full) screen else draft ?: (widthRule(widthDp, screen) + springBack.value)
         val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val latestShown by rememberUpdatedState(shown)
         val latestScreen by rememberUpdatedState(screen)
@@ -290,9 +290,11 @@ internal fun SettingsSidebarFrame(
                             compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                             alpha = sidebarContentAlpha(appear().coerceIn(0f, 1f))
                         }
-                        .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.End)),
+                        .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.Bottom +
+                            if (full) WindowInsetsSides.Horizontal else WindowInsetsSides.End)),
                 ) {
-                    SidebarHeader(title, canGoBack, onBack, onClose, closeLabel, actions)
+                    SidebarHeader(title, canGoBack, onBack, onClose, closeLabel, actions,
+                        compact = shown < 360f * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f))
                     HorizontalDivider(color = scheme.outlineVariant)
                     // The pages pad their content by [SIDEBAR_INSET], so the
                     // cards and rows on them are concentric with the panel.
@@ -313,6 +315,7 @@ private fun SidebarHeader(
     onClose: () -> Unit,
     closeLabel: String,
     actions: @Composable RowScope.() -> Unit,
+    compact: Boolean,
 ) {
     val scheme = MaterialTheme.colorScheme
     Row(
@@ -327,12 +330,15 @@ private fun SidebarHeader(
                     .background(scheme.surfaceContainerHigh)
                     .clickable(role = Role.Button, onClickLabel = "Back", onClick = onBack)
                     .semantics(mergeDescendants = true) { contentDescription = "Back" }
-                    .padding(start = Ui.Space.m, end = Ui.Space.l),
+                    .then(if (compact) Modifier.width(Ui.Size.touch) else Modifier.padding(start = Ui.Space.m, end = Ui.Space.l)),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
             ) {
                 AppIcon(AppIcons.back, null, Modifier.size(Ui.Icon.regular))
-                Spacer(Modifier.width(Ui.Space.s))
-                Text("Back", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                if (!compact) {
+                    Spacer(Modifier.width(Ui.Space.s))
+                    Text("Back", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
             }
             Spacer(Modifier.width(Ui.Space.s))
         }
@@ -529,36 +535,27 @@ private fun SettingsRoot(quickActions: List<GlassToolbarAction>, onOpen: (Settin
 internal fun settingsSections(beta: Boolean): List<SettingsPage> =
     SECTIONS.filter { beta || it != SettingsPage.DIAGNOSTICS }
 
-/** Quick actions three across: an icon over its name, nothing behind either. */
+/** The same space for labels here and in the toolbar function menu. */
 @Composable
 private fun QuickActionGrid(actions: List<GlassToolbarAction>) {
     val scheme = MaterialTheme.colorScheme
-    Column {
-        actions.chunked(3).forEach { row ->
-            Row(Modifier.fillMaxWidth()) {
-                row.forEach { action ->
-                    val tint = when {
-                        !action.enabled -> scheme.onSurface.copy(alpha = 0.38f)
-                        action.selected -> scheme.primary
-                        else -> scheme.onSurface
-                    }
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .height(QUICK_ACTION_HEIGHT)
-                            .clickable(enabled = action.enabled, role = Role.Button) { action.onClick() }
-                            .semantics(mergeDescendants = true) { if (action.selected) selected = true },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(Ui.Space.xs, Alignment.CenterVertically),
-                    ) {
-                        AppIcon(action.icon, null, Modifier.size(Ui.Icon.regular), tint = tint)
-                        Text(action.label, style = MaterialTheme.typography.labelLarge, color = tint,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = Ui.Space.xs))
-                    }
-                }
-                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-            }
+    ActionGrid(actions, columns = 3, gap = 0.dp) { action, slot ->
+        val tint = when {
+            !action.enabled -> scheme.onSurface.copy(alpha = 0.38f)
+            action.selected -> scheme.primary
+            else -> scheme.onSurface
+        }
+        Column(
+            slot.heightIn(min = QUICK_ACTION_HEIGHT)
+                .clickable(enabled = action.enabled, role = Role.Button) { action.onClick() }
+                .semantics(mergeDescendants = true) { if (action.selected) selected = true }
+                .padding(Ui.Space.xs),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(Ui.Space.xs, Alignment.CenterVertically),
+        ) {
+            AppIcon(action.icon, null, Modifier.size(Ui.Icon.regular), tint = tint)
+            Text(action.label, style = MaterialTheme.typography.labelLarge, color = tint,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         }
     }
 }

@@ -314,7 +314,7 @@ internal class PredictionHeadView(context: Context) : View(context) {
 }
 
 internal fun InkCanvasView.onHoverInLayout(event: MotionEvent): Boolean {
-    val stylus = event.getToolType(event.actionIndex) == MotionEvent.TOOL_TYPE_STYLUS
+    val stylus = isPenTool(event.getToolType(event.actionIndex))
     if (!stylus) return superOnHoverEvent(event)
     when (event.actionMasked) {
         MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
@@ -364,10 +364,14 @@ internal fun InkCanvasView.onStylus(event: MotionEvent): Boolean {
     // pressure: the fountain, calligraphy and vanishing nibs read the
     // pen's pressure in their own brushes, so the switch did nothing for
     // them. The barrel button's eraser keeps its pressure.
-    val flat = !strokePressureReal || (flatPressure && !samsungSideButton && !event.isEraserGesture())
-    if (!flat && (pressureResponse == PRESSURE_RESPONSE_DEFAULT ||
-        event.getToolType(event.actionIndex) != MotionEvent.TOOL_TYPE_STYLUS)
-    ) return onStylusEvent(event)
+    val flat = !strokePressureReal || flatPressure
+    if (!flat && pressureResponse == PRESSURE_RESPONSE_DEFAULT) return onStylusEvent(event)
+    // A MOVE's actionIndex is zero even if a finger landed before the pen.
+    // The active stroke already established whether its pressure is real.
+    if (masked == MotionEvent.ACTION_MOVE && activeStrokeId != null) {
+        return onStylusEvent(event, rewriteMove = true, flatMove = flat)
+    }
+    if (!flat && event.getToolType(event.actionIndex) != MotionEvent.TOOL_TYPE_STYLUS) return onStylusEvent(event)
     // Every sample through the curve once, here, so the wet ink, the
     // stabilizer, the predictor and the saved stroke all see one pressure.
     // Input without real pressure gets one steady value the same way, so
@@ -394,59 +398,20 @@ internal fun InkCanvasView.hasPressureAxis(event: MotionEvent): Boolean? {
 }
 
 
-/**
- * A copy of [event], history included, with each pressure passed through
- * [pressureCurve], or set to [NEUTRAL_PRESSURE] when [flat].
- */
-internal fun InkCanvasView.withPressureCurve(event: MotionEvent, flat: Boolean = false): MotionEvent {
+private fun InkCanvasView.withPressureCurve(event: MotionEvent, flat: Boolean): MotionEvent {
     val count = event.pointerCount
-    if (curvePointerProperties.size < count) {
-        curvePointerProperties = Array(count) { MotionEvent.PointerProperties() }
-        curvePointerCoordinates = Array(count) { MotionEvent.PointerCoords() }
-    }
-    // Longer arrays are fine: obtain and addBatch read only the first [count].
-    val properties = curvePointerProperties
-    val coordinates = curvePointerCoordinates
-    for (i in 0 until count) event.getPointerProperties(i, properties[i])
-    fun fill(history: Int) {
+    ensureStabilizedPointerCapacity(count)
+    return event.copyInkSamples(stabilizedPointerProperties, stabilizedPointerCoordinates) { _, _ ->
         for (i in 0 until count) {
-            if (history < 0) event.getPointerCoords(i, coordinates[i])
-            else event.getHistoricalPointerCoords(i, history, coordinates[i])
-            coordinates[i].pressure = if (flat) normalizedPressure(coordinates[i].pressure, false)
-                else pressureCurve(coordinates[i].pressure, pressureResponse)
+            val coords = stabilizedPointerCoordinates[i]
+            coords.pressure = if (flat) NEUTRAL_PRESSURE else pressureCurve(coords.pressure, pressureResponse)
         }
     }
-    val samples = event.historySize
-    fill(if (samples > 0) 0 else -1)
-    val result = MotionEvent.obtain(
-        event.downTime,
-        if (samples > 0) event.getHistoricalEventTime(0) else event.eventTime,
-        event.action,
-        count,
-        properties,
-        coordinates,
-        event.metaState,
-        event.buttonState,
-        event.xPrecision,
-        event.yPrecision,
-        event.deviceId,
-        event.edgeFlags,
-        event.source,
-        event.flags,
-    )
-    if (samples > 0) {
-        for (history in 1 until samples) {
-            fill(history)
-            result.addBatch(event.getHistoricalEventTime(history), coordinates, event.metaState)
-        }
-        fill(-1)
-        result.addBatch(event.eventTime, coordinates, event.metaState)
-    }
-    return result
 }
 
-
-internal fun InkCanvasView.onStylusEvent(event: MotionEvent): Boolean {
+internal fun InkCanvasView.onStylusEvent(
+    event: MotionEvent, rewriteMove: Boolean = false, flatMove: Boolean = false,
+): Boolean {
     when (event.actionMasked) {
         MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
             if (activeStylusPointer != null) return true
@@ -623,8 +588,8 @@ internal fun InkCanvasView.onStylusEvent(event: MotionEvent): Boolean {
                 eraseAlong(event, event.actionIndex, force = true)
                 onWritingStarted?.invoke()
             } else {
-                lastStylusX = event.x
-                lastStylusY = event.y
+                lastStylusX = event.getX(event.actionIndex)
+                lastStylusY = event.getY(event.actionIndex)
                 lastStylusDx = 0f
                 lastStylusDy = 0f
                 stabilizingStroke = tool.isFreehandPen() && stabilizer > 0
@@ -636,7 +601,9 @@ internal fun InkCanvasView.onStylusEvent(event: MotionEvent): Boolean {
                     event.getPressure(event.actionIndex),
                     event.eventTime,
                 )
-                predictionPolicy.reset(
+                // A predictor needs a complete stroke in one coordinate frame.
+                predictingStroke = predictionEnabled && viewRotation == 0f
+                if (predictingStroke) predictionPolicy.reset(
                     event.getX(event.actionIndex),
                     event.getY(event.actionIndex),
                     event.eventTime,
@@ -709,7 +676,7 @@ internal fun InkCanvasView.onStylusEvent(event: MotionEvent): Boolean {
                 // MotionEventPredictor is useful only for wet freehand ink.
                 // Recording eraser/lasso/shape gestures ran its filter at
                 // full S Pen rate even though those tools never call predict().
-                if (predictionEnabled) predictor.record(event)
+                if (predictingStroke) predictor.record(event)
                 // Once a stroke, after its first point: the rate may have moved
                 // since the last change was heard (the pen asks for a high one).
                 readRefreshRate()
@@ -828,23 +795,36 @@ internal fun InkCanvasView.onStylusEvent(event: MotionEvent): Boolean {
             // Hold back the digitizer's near-stationary samples at contact,
             // the same cluster withoutStationaryStart drops at pen-up, so
             // the wet start already looks like the committed one.
-            var firstMove: MotionEvent? = null
+            var first = 0
             if (holdingStationaryStart) {
-                val x = event.getX(index)
-                val y = event.getY(index)
-                val threshold = wetStartHoldThreshold(strokeWidth) * currentScale()
-                if (event.eventTime - stationaryStartTime > STATIONARY_START_MS) {
-                    holdingStationaryStart = false
-                } else if (hypot(x - stationaryStartX, y - stationaryStartY) < threshold) {
-                    return true
-                } else {
-                    holdingStationaryStart = false
-                    firstMove = eventWithActivePoint(event, pointerId, x, y)
+                val current = event.historySize
+                first = wetStartIndex(
+                    current + 1, stationaryStartX, stationaryStartY, stationaryStartTime,
+                    wetStartHoldThreshold(strokeWidth) * currentScale(),
+                    { if (it == current) event.getX(index) else event.getHistoricalX(index, it) },
+                    { if (it == current) event.getY(index) else event.getHistoricalY(index, it) },
+                    { if (it == current) event.eventTime else event.getHistoricalEventTime(it) },
+                )
+                if (first < 0) return true
+                holdingStationaryStart = false
+            }
+            val inkEvent = when {
+                stabilizingStroke -> stabilizedSamples(event, index, rewriteMove, flatMove, endingStroke = false)
+                first == 0 && !rewriteMove -> event
+                else -> {
+                    val started = if (rewriteMove && latency.enabled) System.nanoTime() else 0L
+                    ensureStabilizedPointerCapacity(event.pointerCount)
+                    val move = event.copyInkSamples(stabilizedPointerProperties, stabilizedPointerCoordinates, first) { _, _ ->
+                        if (rewriteMove) {
+                            val point = stabilizedPointerCoordinates[index]
+                            point.pressure = if (flatMove) NEUTRAL_PRESSURE else pressureCurve(point.pressure, pressureResponse)
+                        }
+                    }
+                    if (started != 0L) latency.record(PerformanceMetric.PRESSURE_CURVE, System.nanoTime() - started)
+                    move
                 }
             }
-            val inkEvent = if (stabilizingStroke) {
-                stabilizedMoveEvent(event, pointerId)
-            } else firstMove ?: event
+            if (predictingStroke && (!predictionEnabled || viewRotation != 0f)) predictingStroke = false
             val sharpTurn = if (stabilizingStroke) {
                 false
             } else {
@@ -852,8 +832,8 @@ internal fun InkCanvasView.onStylusEvent(event: MotionEvent): Boolean {
                 val y = event.getY(index)
                 val dx = if (lastStylusX.isFinite()) x - lastStylusX else 0f
                 val dy = if (lastStylusY.isFinite()) y - lastStylusY else 0f
-                val turn = shouldSuppressPrediction(lastStylusDx, lastStylusDy, dx, dy)
-                if (hypot(dx, dy) >= 0.5f) {
+                val turn = predictingStroke && shouldSuppressPrediction(lastStylusDx, lastStylusDy, dx, dy)
+                if (dx * dx + dy * dy >= 0.25f) {
                     lastStylusDx = dx
                     lastStylusDy = dy
                     lastStylusX = x
@@ -862,31 +842,31 @@ internal fun InkCanvasView.onStylusEvent(event: MotionEvent): Boolean {
                 turn
             }
             val compatStroke = compatWetStrokeId == strokeId
-            val refreshRate = displayHz
-            val fixedLeadMs = predictionLeadForRefresh(
-                predictionLeadMs,
-                refreshRate,
-                vsyncBoundInk = compatStroke,
-                measuredLatencyMs = measuredInkLatencyMs(event.eventTime),
-                // The same clock as the event's timestamp.
-                handlingDelayMs = (System.nanoTime() - event.eventTime * 1_000_000L) / 1e6,
-            )
-            // Automatic horizon on the compatible path: as far ahead as
-            // this sample will wait to be seen, from where it fell in the frame.
-            val maximumLeadMs = if (compatStroke && predictionLeadMs !in 1..MAX_LEAD_MS) {
-                vsyncAlignedLeadMs(fixedLeadMs, event.eventTime * 1_000_000L, compatWet.lastVsyncNanos, refreshRate)
-            } else fixedLeadMs
-            var leadMs = predictionLeadForEvent(inkEvent, pointerId, maximumLeadMs)
-            if (sharpTurn || (stabilizingStroke && !streamingStabilizer.predictionAllowed)) {
-                leadMs = 0
-            } else if (stabilizingStroke) {
-                leadMs = stabilizedLeadMs(leadMs, stabilizer)
+            var leadMs = 0
+            if (predictingStroke) {
+                val refreshRate = displayHz
+                val fixedLeadMs = predictionLeadForRefresh(
+                    predictionLeadMs,
+                    refreshRate,
+                    vsyncBoundInk = compatStroke,
+                    measuredLatencyMs = measuredInkLatencyMs(event.eventTime),
+                    // The same clock as the event's timestamp.
+                    handlingDelayMs = (System.nanoTime() - event.eventTime * 1_000_000L) / 1e6,
+                )
+                // Automatic horizon on the compatible path: as far ahead as
+                // this sample will wait to be seen, from where it fell in the frame.
+                val maximumLeadMs = if (compatStroke && predictionLeadMs !in 1..MAX_LEAD_MS) {
+                    vsyncAlignedLeadMs(fixedLeadMs, event.eventTime * 1_000_000L, compatWet.lastVsyncNanos, refreshRate)
+                } else fixedLeadMs
+                leadMs = predictionLeadForEvent(inkEvent, pointerId, maximumLeadMs)
+                if (sharpTurn || (stabilizingStroke && !streamingStabilizer.predictionAllowed)) {
+                    leadMs = 0
+                } else if (stabilizingStroke) {
+                    leadMs = stabilizedLeadMs(leadMs, stabilizer)
+                }
+                predictor.record(inkEvent)
             }
-            if (predictionEnabled) predictor.record(inkEvent)
-            // Turned, no prediction: the predictor's guess came back in a
-            // frame the turn had not been applied to, and its head shot
-            // off from the pen in a direction that followed the angle.
-            val rawPrediction = if (predictionEnabled && leadMs > 0 && viewRotation == 0f) predictor.predict() else null
+            val rawPrediction = if (leadMs > 0) predictor.predict() else null
             val predicted = rawPrediction?.let { predictionAtLead(inkEvent, it, leadMs.toLong()) }
             try {
                 if (latencyMonitoringEnabled && predicted != null) {
@@ -1036,16 +1016,16 @@ internal fun InkCanvasView.onStylusEvent(event: MotionEvent): Boolean {
                 wetStarts[strokeId]?.liftedNanos = if (latency.enabled) System.nanoTime() else 0L
                 val pointerIndex = event.findPointerIndex(pointerId)
                 val penStroke = tool.isFreehandPen()
-                if (stabilizingStroke) {
-                    stabilizedHistoryEvent(event, pointerId, endingStroke = true)?.let { history ->
-                        try {
-                            if (predictionEnabled) predictor.record(history)
-                            withWetEvent(history) {
-                                wet.addToStroke(it, pointerId, strokeId, null)
-                                if (compatWetStrokeId == strokeId) compatWet.add(strokeId, it, pointerId, null)
-                            }
-                        } finally { history.recycle() }
-                    }
+                if (stabilizingStroke && pointerIndex >= 0 && event.historySize > 0) {
+                    // UP was already pressure-adjusted. Process its history once before the tip lifts.
+                    val history = stabilizedSamples(event, pointerIndex, false, false, endingStroke = true)
+                    try {
+                        if (predictingStroke) predictor.record(history)
+                        withWetEvent(history) {
+                            wet.addToStroke(it, pointerId, strokeId, null)
+                            if (compatWetStrokeId == strokeId) compatWet.add(strokeId, it, pointerId, null)
+                        }
+                    } finally { history.recycle() }
                 }
                 val unstable = penStroke && pointerIndex >= 0 && if (stabilizingStroke) {
                     streamingStabilizer.shouldRejectLift(
@@ -1065,7 +1045,7 @@ internal fun InkCanvasView.onStylusEvent(event: MotionEvent): Boolean {
                     else -> event
                 }
                 try {
-                    if (predictionEnabled) predictor.record(end)
+                    if (predictingStroke) predictor.record(end)
                     pendingStrokeCommits.add(strokeId)
                     withWetEvent(end) {
                         wet.finishStroke(it, pointerId, strokeId)
@@ -1094,7 +1074,7 @@ internal fun InkCanvasView.onStylusEvent(event: MotionEvent): Boolean {
                 heldShape = null
                 dry.invalidate()
             }
-            if (predictionEnabled && activeStrokeId != null) predictor.record(event)
+            if (predictingStroke && activeStrokeId != null) predictor.record(event)
             activeStrokeId?.let { id -> withWetEvent(event) { wet.cancelStroke(id, it) } }
             cancelCompatWet(activeStrokeId)
             if (erasing) finishEraseGesture()
@@ -1149,114 +1129,35 @@ internal fun InkCanvasView.eventWithActivePoint(
 }
 
 
-/** Rebuilds one MOVE while preserving every historical S Pen sample. */
-internal fun InkCanvasView.stabilizedMoveEvent(event: MotionEvent, pointerId: Int): MotionEvent {
-    val activeIndex = event.findPointerIndex(pointerId)
-    if (activeIndex < 0) return MotionEvent.obtain(event)
-    val result = stabilizedHistoryEvent(event, pointerId)
-    if (result == null) {
-        streamingStabilizer.add(
-            event.getX(activeIndex), event.getY(activeIndex), event.eventTime)
-        val pressure = pressureStabilizer.add(
-            event.getPressure(activeIndex), event.eventTime)
-        return eventWithActivePoint(
-            event, pointerId, streamingStabilizer.x, streamingStabilizer.y, pressure)
-    }
-
-    for (i in 0 until event.pointerCount) {
-        event.getPointerCoords(i, stabilizedPointerCoordinates[i])
-    }
-    streamingStabilizer.add(event.getX(activeIndex), event.getY(activeIndex), event.eventTime)
-    val pressure = pressureStabilizer.add(
-        event.getPressure(activeIndex), event.eventTime)
-    stabilizedPointerCoordinates[activeIndex].x = streamingStabilizer.x
-    stabilizedPointerCoordinates[activeIndex].y = streamingStabilizer.y
-    stabilizedPointerCoordinates[activeIndex].pressure = pressure
-    result.addBatch(event.eventTime, stabilizedPointerCoordinates, event.metaState)
-    return result
-}
-
-
-/** Converts only history; ACTION_UP's current sample is finalized separately. */
-internal fun InkCanvasView.stabilizedHistoryEvent(
+/** Pressure adjustment and stabilization share one read and one copy of every sample. */
+private fun InkCanvasView.stabilizedSamples(
     event: MotionEvent,
-    pointerId: Int,
-    endingStroke: Boolean = false,
-): MotionEvent? {
-    if (event.historySize == 0) return null
-    val activeIndex = event.findPointerIndex(pointerId)
-    if (activeIndex < 0) return null
+    activeIndex: Int,
+    rewrite: Boolean,
+    flat: Boolean,
+    endingStroke: Boolean,
+): MotionEvent {
     ensureStabilizedPointerCapacity(event.pointerCount)
-    for (i in 0 until event.pointerCount) {
-        event.getPointerProperties(i, stabilizedPointerProperties[i])
-        event.getHistoricalPointerCoords(i, 0, stabilizedPointerCoordinates[i])
-    }
-    val firstX = event.getHistoricalX(activeIndex, 0)
-    val firstY = event.getHistoricalY(activeIndex, 0)
-    val firstTime = event.getHistoricalEventTime(0)
-    val rejectFirst = endingStroke && streamingStabilizer.shouldRejectLift(firstX, firstY)
-    if (!rejectFirst) {
-        streamingStabilizer.add(
-            firstX,
-            firstY,
-            firstTime,
-            finalSample = endingStroke && event.historySize == 1,
-        )
-    }
-    val firstPressure = pressureStabilizer.add(
-        event.getHistoricalPressure(activeIndex, 0),
-        firstTime,
-        finalSample = endingStroke && event.historySize == 1,
-    )
-    stabilizedPointerCoordinates[activeIndex].x = streamingStabilizer.x
-    stabilizedPointerCoordinates[activeIndex].y = streamingStabilizer.y
-    stabilizedPointerCoordinates[activeIndex].pressure = firstPressure
-    val result = MotionEvent.obtain(
-        event.downTime,
-        event.getHistoricalEventTime(0),
-        MotionEvent.ACTION_MOVE,
-        event.pointerCount,
-        stabilizedPointerProperties,
-        stabilizedPointerCoordinates,
-        event.metaState,
-        event.buttonState,
-        event.xPrecision,
-        event.yPrecision,
-        event.deviceId,
-        event.edgeFlags,
-        event.source,
-        event.flags,
-    )
-    for (history in 1 until event.historySize) {
-        for (i in 0 until event.pointerCount) {
-            event.getHistoricalPointerCoords(i, history, stabilizedPointerCoordinates[i])
+    val last = if (endingStroke) event.historySize - 1 else event.historySize
+    return event.copyInkSamples(
+        stabilizedPointerProperties, stabilizedPointerCoordinates,
+        last = last, outputAction = MotionEvent.ACTION_MOVE,
+    ) { time, sample ->
+        val point = stabilizedPointerCoordinates[activeIndex]
+        val final = endingStroke && sample == last
+        if (!endingStroke || !streamingStabilizer.shouldRejectLift(point.x, point.y)) {
+            streamingStabilizer.add(point.x, point.y, time, finalSample = final)
         }
-        val rawX = event.getHistoricalX(activeIndex, history)
-        val rawY = event.getHistoricalY(activeIndex, history)
-        val time = event.getHistoricalEventTime(history)
-        val reject = endingStroke && streamingStabilizer.shouldRejectLift(rawX, rawY)
-        if (!reject) {
-            streamingStabilizer.add(
-                rawX,
-                rawY,
-                time,
-                finalSample = endingStroke && history == event.historySize - 1,
-            )
+        val pressure = when {
+            !rewrite -> point.pressure
+            flat -> NEUTRAL_PRESSURE
+            else -> pressureCurve(point.pressure, pressureResponse)
         }
-        val pressure = pressureStabilizer.add(
-            event.getHistoricalPressure(activeIndex, history),
-            time,
-            finalSample = endingStroke && history == event.historySize - 1,
-        )
-        stabilizedPointerCoordinates[activeIndex].x = streamingStabilizer.x
-        stabilizedPointerCoordinates[activeIndex].y = streamingStabilizer.y
-        stabilizedPointerCoordinates[activeIndex].pressure = pressure
-        result.addBatch(
-            time, stabilizedPointerCoordinates, event.metaState)
+        point.x = streamingStabilizer.x
+        point.y = streamingStabilizer.y
+        point.pressure = pressureStabilizer.add(pressure, time, finalSample = final)
     }
-    return result
 }
-
 
 internal fun InkCanvasView.stabilizedFinalEvent(
     event: MotionEvent,
@@ -1460,6 +1361,7 @@ internal fun InkCanvasView.endStylus() {
     val landing = activeStrokeId?.let { it in pendingStrokeCommits } == true
     activeStrokeId = null
     stabilizingStroke = false
+    predictingStroke = false
     lastStylusX = Float.NaN
     lastStylusY = Float.NaN
     lastStylusDx = 0f
