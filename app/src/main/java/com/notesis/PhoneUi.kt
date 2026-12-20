@@ -7,23 +7,20 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -35,6 +32,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -168,6 +168,10 @@ internal fun PhoneNoteBottomDock(
 ) {
     var showPenTray by remember { mutableStateOf(false) }
     var showMoreTray by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = showMoreTray || showPenTray) {
+        showMoreTray = false
+        showPenTray = false
+    }
 
     BoxWithConstraints(modifier.fillMaxWidth()
         .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
@@ -184,28 +188,39 @@ internal fun PhoneNoteBottomDock(
                     corner = Ui.Corner.sheet,
                 ) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val swatches = listOf(
-                                0xFF0F172A.toInt(), 0xFFDC2626.toInt(), 0xFF2563EB.toInt(),
-                                0xFF16A34A.toInt(), 0xFFD97706.toInt(), 0xFF9333EA.toInt(),
-                            )
-                            for (c in swatches) {
-                                val active = (pen.colorArgb and 0xFFFFFF) == (c and 0xFFFFFF)
-                                Box(
-                                    Modifier
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(c))
-                                        .border(if (active) 2.5.dp else 1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                                        .clickable { onQuickColor(c) },
-                                )
+                        // The settings button stays in reach while the palette scrolls.
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            if (mode != EditMode.ERASE) {
+                                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                                    val swatches = remember { intArrayOf(
+                                        0xFF0F172A.toInt(), 0xFFDC2626.toInt(), 0xFF2563EB.toInt(),
+                                        0xFF16A34A.toInt(), 0xFFD97706.toInt(), 0xFF9333EA.toInt(),
+                                    ) }
+                                    for (c in swatches) {
+                                        val active = (pen.colorArgb and 0xFFFFFF) == (c and 0xFFFFFF)
+                                        Box(
+                                            Modifier.size(48.dp)
+                                                .semantics {
+                                                    contentDescription = "Color #%06X".format(c and 0xFFFFFF)
+                                                    selected = active
+                                                }
+                                                .clickable { onQuickColor(c) }
+                                                .padding(10.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(c))
+                                                .border(if (active) 2.5.dp else 1.dp,
+                                                    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                                    CircleShape),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text("Eraser", style = MaterialTheme.typography.titleSmall,
+                                    modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { showPenTray = false; onFullPenSettings() }) { Text("More") }
+                            IconButton(onClick = { showPenTray = false; onFullPenSettings() }) {
+                                AppIcon(AppIcons.editTools, "More")
+                            }
                         }
                         val range = PenStore.widthRange(mode, pen)
                         SkinSlider(
@@ -227,6 +242,11 @@ internal fun PhoneNoteBottomDock(
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             SettingsChoiceChip(selected = mode == EditMode.READ, onClick = { showMoreTray = false; onMode(EditMode.READ) }, label = "Read")
+                            SettingsChoiceChip(selected = mode == EditMode.PENCIL, onClick = {
+                                showMoreTray = false
+                                onMode(EditMode.PENCIL)
+                                showPenTray = true
+                            }, label = "Pencil")
                             SettingsChoiceChip(selected = mode == EditMode.SHAPE, onClick = { showMoreTray = false; onMode(EditMode.SHAPE) }, label = "Shape")
                             if (AppExperience.isExpert) {
                                 SettingsChoiceChip(selected = mode == EditMode.MASK, onClick = { showMoreTray = false; onMode(EditMode.MASK) }, label = "Mask")

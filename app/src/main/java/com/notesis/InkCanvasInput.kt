@@ -347,7 +347,11 @@ internal fun InkCanvasView.onHoverInLayout(event: MotionEvent): Boolean {
 
 internal fun InkCanvasView.onStylus(event: MotionEvent): Boolean {
     val masked = event.actionMasked
-    if (activeStylusPointer == null &&
+    // A resting hand joining or leaving an active stroke cannot affect the pen.
+    val active = activeStylusPointer
+    if (active != null && (masked == MotionEvent.ACTION_POINTER_DOWN ||
+            (masked == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.actionIndex) != active))) return true
+    if (active == null &&
         (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_POINTER_DOWN)
     ) {
         // Judged once per stroke, at the sample that starts it: every
@@ -399,13 +403,12 @@ internal fun InkCanvasView.hasPressureAxis(event: MotionEvent): Boolean? {
 
 
 private fun InkCanvasView.withPressureCurve(event: MotionEvent, flat: Boolean): MotionEvent {
-    val count = event.pointerCount
-    ensureStabilizedPointerCapacity(count)
+    val index = activeStylusPointer?.let { event.findPointerIndex(it) } ?: event.actionIndex
+    if (index < 0) return MotionEvent.obtain(event)
+    ensureStabilizedPointerCapacity(event.pointerCount)
     return event.copyInkSamples(stabilizedPointerProperties, stabilizedPointerCoordinates) { _, _ ->
-        for (i in 0 until count) {
-            val coords = stabilizedPointerCoordinates[i]
-            coords.pressure = if (flat) NEUTRAL_PRESSURE else pressureCurve(coords.pressure, pressureResponse)
-        }
+        val coords = stabilizedPointerCoordinates[index]
+        coords.pressure = if (flat) NEUTRAL_PRESSURE else pressureCurve(coords.pressure, pressureResponse)
     }
 }
 
@@ -415,7 +418,9 @@ internal fun InkCanvasView.onStylusEvent(
     when (event.actionMasked) {
         MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
             if (activeStylusPointer != null) return true
-            dry.notePenPoint(event.getX(event.actionIndex), event.getY(event.actionIndex))
+            val downX = event.getX(event.actionIndex)
+            val downY = event.getY(event.actionIndex)
+            dry.notePenPoint(downX, downY)
             val contactErases = eraseContact(tool == Tool.ERASER, event.isEraserGesture() || samsungSideButton)
             // A pen may land while a finger fling still owns an animation
             // frame. Freeze the page before capturing screenToPage; if the
@@ -434,14 +439,14 @@ internal fun InkCanvasView.onStylusEvent(
             if (!compatWetInk) requestUnbufferedDispatch(event)
             // A tab on a page's edge opens what is kept there, in any tool.
             if (!contactErases && !benchWriting &&
-                openAttachmentAt(event.getX(event.actionIndex), event.getY(event.actionIndex))) return true
+                openAttachmentAt(downX, downY)) return true
             val underPen = pageUnder(event, event.actionIndex)
             // With the whiteboard off, a lasso begun beside the pages belongs
             // to the nearest one, so a loop can start in the margin round ink
             // near the edge instead of doing nothing.
             val pageIndex = if (underPen < 0 && !whiteboard && !readMode && lassoStartsHere(event, contactErases)) {
-                scratch[0] = event.getX(event.actionIndex)
-                scratch[1] = event.getY(event.actionIndex)
+                scratch[0] = downX
+                scratch[1] = downY
                 screenToDocument.mapPoints(scratch)
                 document.nearestPage(scratch[0], scratch[1])
             } else underPen
@@ -449,7 +454,7 @@ internal fun InkCanvasView.onStylusEvent(
             val onBoard = pageIndex < 0
             // Reading, a tap on tape off the pages lifts it, as on a page.
             if (onBoard && whiteboard && readMode) {
-                if (!contactErases) toggleMaskAt(event.getX(event.actionIndex), event.getY(event.actionIndex), BOARD_INDEX)
+                if (!contactErases) toggleMaskAt(downX, downY, BOARD_INDEX)
                 return true
             }
             if (onBoard && !boardTakes(event)) return true
@@ -486,10 +491,8 @@ internal fun InkCanvasView.onStylusEvent(
                 readingWithButton = true
                 compatWet.hideCursor()
                 capturePage = index
-                val x = event.getX(event.actionIndex)
-                val y = event.getY(event.actionIndex)
-                pageLocalInto(x, y, index, shapeStart)
-                readButtonGesture.begin(ReadTextPoint(index, shapeStart[0], shapeStart[1]), x, y)
+                pageLocalInto(downX, downY, index, shapeStart)
+                readButtonGesture.begin(ReadTextPoint(index, shapeStart[0], shapeStart[1]), downX, downY)
                 captureRect.setEmpty()
                 dry.invalidate()
                 return true
@@ -499,7 +502,7 @@ internal fun InkCanvasView.onStylusEvent(
                 onDrawingChanged?.invoke(true)
                 capturePage = index
                 capturing = true
-                pageLocalInto(event.x, event.y, index, shapeStart)
+                pageLocalInto(downX, downY, index, shapeStart)
                 captureRect.set(shapeStart[0], shapeStart[1], shapeStart[0], shapeStart[1])
                 dry.invalidate()
                 return true
@@ -508,7 +511,7 @@ internal fun InkCanvasView.onStylusEvent(
             // paste): the pen inside it carries on moving it, and anywhere
             // else lets it go and writes as usual.
             if (!lassoMode && !readMode && !contactErases && hasLassoSelection()) {
-                pageLocalInto(event.x, event.y, index, shapeStart)
+                pageLocalInto(downX, downY, index, shapeStart)
                 if (index == lassoPage && lassoBounds.contains(shapeStart[0], shapeStart[1])) {
                     onDrawingChanged?.invoke(true)
                     beginLasso(event, index)
@@ -527,7 +530,7 @@ internal fun InkCanvasView.onStylusEvent(
                 return true
             }
             if (!onBoard && !contactErases && tool != Tool.ERASER &&
-                !benchWriting && toggleCheckboxAt(event.getX(event.actionIndex), event.getY(event.actionIndex), index)
+                !benchWriting && toggleCheckboxAt(downX, downY, index)
             ) return true
             // Ink - pen, shape, polygon - on a locked or hidden
             // layer is refused before any of it is drawn. Tape is not on a
@@ -549,7 +552,7 @@ internal fun InkCanvasView.onStylusEvent(
                 onWritingStarted?.invoke()
                 shapePage = index
                 drawingShape = true
-                pageLocalInto(event.x, event.y, index, shapeStart)
+                pageLocalInto(downX, downY, index, shapeStart)
                 shapeEnd[0] = shapeStart[0]
                 shapeEnd[1] = shapeStart[1]
                 dry.invalidate()
@@ -558,12 +561,12 @@ internal fun InkCanvasView.onStylusEvent(
             if (readMode && !contactErases) {
                 readPressTime = event.eventTime
                 onDrawingChanged?.invoke(true)
-                if (onStrokeTapped != null && tapStrokeAt(event.x, event.y, index)) return true
+                if (onStrokeTapped != null && tapStrokeAt(downX, downY, index)) return true
                 // Reading is where a covered answer gets looked at.
-                if (toggleMaskAt(event.x, event.y, index)) return true
-                if (followObjectLink(event.x, event.y)) return true
-                pressX = event.x
-                pressY = event.y
+                if (toggleMaskAt(downX, downY, index)) return true
+                if (followObjectLink(downX, downY)) return true
+                pressX = downX
+                pressY = downY
                 selectingPage = index
                 if (document.pages[index].background == PageBackground.PDF) {
                     beginTextSelection()
@@ -588,14 +591,14 @@ internal fun InkCanvasView.onStylusEvent(
                 eraseAlong(event, event.actionIndex, force = true)
                 onWritingStarted?.invoke()
             } else {
-                lastStylusX = event.getX(event.actionIndex)
-                lastStylusY = event.getY(event.actionIndex)
+                lastStylusX = downX
+                lastStylusY = downY
                 lastStylusDx = 0f
                 lastStylusDy = 0f
                 stabilizingStroke = tool.isFreehandPen() && stabilizer > 0
                 streamingStabilizer.slidingWindow = windowedStabilizer
-                streamingStabilizer.reset(stabilizer, event.getX(event.actionIndex),
-                    event.getY(event.actionIndex), event.eventTime)
+                streamingStabilizer.reset(stabilizer, downX,
+                    downY, event.eventTime)
                 pressureStabilizer.reset(
                     stabilizer,
                     event.getPressure(event.actionIndex),
@@ -604,8 +607,8 @@ internal fun InkCanvasView.onStylusEvent(
                 // A predictor needs a complete stroke in one coordinate frame.
                 predictingStroke = predictionEnabled && viewRotation == 0f
                 if (predictingStroke) predictionPolicy.reset(
-                    event.getX(event.actionIndex),
-                    event.getY(event.actionIndex),
+                    downX,
+                    downY,
                     event.eventTime,
                 )
                 predictionHead.clear(); subframe.clear(); subframeTrack.reset()
@@ -633,8 +636,8 @@ internal fun InkCanvasView.onStylusEvent(
                 var originX = 0f
                 var originY = 0f
                 if (onBoard) {
-                    pageProbe[0] = event.getX(event.actionIndex)
-                    pageProbe[1] = event.getY(event.actionIndex)
+                    pageProbe[0] = downX
+                    pageProbe[1] = downY
                     toPage.mapPoints(pageProbe)
                     originX = kotlin.math.floor(pageProbe[0] / BOARD_ORIGIN_STEP) * BOARD_ORIGIN_STEP
                     originY = kotlin.math.floor(pageProbe[1] / BOARD_ORIGIN_STEP) * BOARD_ORIGIN_STEP
@@ -681,8 +684,8 @@ internal fun InkCanvasView.onStylusEvent(
                 // since the last change was heard (the pen asks for a high one).
                 readRefreshRate()
                 holdingStationaryStart = !onBoard && tool == Tool.PEN && !stabilizingStroke && dottedPattern == 0
-                stationaryStartX = event.getX(event.actionIndex)
-                stationaryStartY = event.getY(event.actionIndex)
+                stationaryStartX = downX
+                stationaryStartY = downY
                 stationaryStartTime = event.eventTime
                 // The Lab's replayed strokes are ink and nothing else: never a gesture.
                 circleTracking = !benchWriting && !onBoard && circleToLasso && tool.isFreehandPen() && !strokeIsMask

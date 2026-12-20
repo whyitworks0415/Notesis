@@ -908,46 +908,16 @@ class InkCanvasView @JvmOverloads constructor(
                 mappedProperties = Array(count) { MotionEvent.PointerProperties() }
                 mappedCoordinates = Array(count) { MotionEvent.PointerCoords() }
             }
-            for (i in 0 until count) turned.getPointerProperties(i, mappedProperties[i])
-            val samples = turned.historySize
-            fun fill(history: Int) {
-                for (i in 0 until count) {
-                    if (history < 0) turned.getPointerCoords(i, mappedCoordinates[i])
-                    else turned.getHistoricalPointerCoords(i, history, mappedCoordinates[i])
-                }
-            }
-            fill(if (samples > 0) 0 else -1)
-            val result = MotionEvent.obtain(
-                turned.downTime,
-                if (samples > 0) turned.getHistoricalEventTime(0) else turned.eventTime,
-                turned.action,
-                count,
-                mappedProperties,
-                mappedCoordinates,
-                turned.metaState,
-                turned.buttonState,
-                turned.xPrecision,
-                turned.yPrecision,
-                turned.deviceId,
-                turned.edgeFlags,
-                turned.source,
-                turned.flags,
-            )
-            if (samples > 0) {
-                for (history in 1 until samples) {
-                    fill(history)
-                    result.addBatch(turned.getHistoricalEventTime(history), mappedCoordinates, turned.metaState)
-                }
-                fill(-1)
-                result.addBatch(turned.eventTime, mappedCoordinates, turned.metaState)
-            }
-            return result
+            return turned.copyInkSamples(mappedProperties, mappedCoordinates) { _, _ -> }
         } finally {
             turned.recycle()
         }
     }
 
     internal inline fun <T> withWetEvent(event: MotionEvent, block: (MotionEvent) -> T): T {
+        // An untouched event already exists in screen coordinates. Only a new
+        // sample batch (pressure, stabilization, trimming) needs mapping back.
+        if (event === layoutEvent) screenEvent?.let { return block(it) }
         val screen = wetEvent(event)
         try {
             return block(screen)
@@ -966,6 +936,7 @@ class InkCanvasView @JvmOverloads constructor(
 
     /** The touch as the screen saw it, while a turned copy of it is being handled. */
     internal var screenEvent: MotionEvent? = null
+    internal var layoutEvent: MotionEvent? = null
 
     /** Runs [handle] on [event] turned into the layout frame. */
     internal inline fun inLayoutFrame(event: MotionEvent, handle: (MotionEvent) -> Boolean): Boolean {
@@ -974,11 +945,14 @@ class InkCanvasView @JvmOverloads constructor(
         if (viewRotation == 0f) return handle(event)
         val turned = mappedEvent(event, screenToLayout)
         val outer = screenEvent
+        val outerLayout = layoutEvent
         screenEvent = event
+        layoutEvent = turned
         try {
             return handle(turned)
         } finally {
             screenEvent = outer
+            layoutEvent = outerLayout
             turned.recycle()
         }
     }

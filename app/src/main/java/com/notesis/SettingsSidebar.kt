@@ -290,8 +290,8 @@ internal fun SettingsSidebarFrame(
                             compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                             alpha = sidebarContentAlpha(appear().coerceIn(0f, 1f))
                         }
-                        .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.Bottom +
-                            if (full) WindowInsetsSides.Horizontal else WindowInsetsSides.End)),
+                        .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.Vertical +
+                            (if (full) WindowInsetsSides.Horizontal else WindowInsetsSides.End))),
                 ) {
                     SidebarHeader(title, canGoBack, onBack, onClose, closeLabel, actions,
                         compact = shown < 360f * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f))

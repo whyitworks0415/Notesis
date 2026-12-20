@@ -2335,54 +2335,56 @@ internal fun NoteScreen(
         }
 
         if (isPhone && !chromeHide.hidden) {
-            PhoneNoteTopBar(
-                title = note.title.ifBlank { "Untitled" },
-                pageLabel = "${currentPage + 1}/$pageCount",
-                canUndo = canUndoNow,
-                canRedo = canRedoNow,
-                onBack = onBack,
-                onUndo = {
-                    val pane = paneViews[activePane]?.takeIf { activePane != 0 }
-                    if (pane != null) pane.onUndo?.invoke() else { canvas?.undo(); edits++ }
-                },
-                onRedo = {
-                    val pane = paneViews[activePane]?.takeIf { activePane != 0 }
-                    if (pane != null) pane.onRedo?.invoke() else { canvas?.redo(); edits++ }
-                },
-                onPages = { showPages = !showPages },
-                onSettings = { openSettings(SettingsPage.ROOT) },
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
-            PhoneNoteBottomDock(
-                mode = mode,
-                pen = pen,
-                onMode = { picked ->
-                    canvas?.clearSelection()
-                    canvas?.clearImageSelection()
-                    canvas?.clearLassoSelection()
-                    mode = picked
-                },
-                onQuickColor = { rgb ->
-                    val alpha = pen.colorArgb and 0xFF000000.toInt()
-                    settings = settings + (mode to pen.copy(colorArgb = (rgb and 0xFFFFFF) or alpha))
-                },
-                onWidth = {
-                    settings = settings + (mode to pen.copy(
-                        width = it,
-                        maxWidth = if (pen.maxWidth > 0f) maxOf(pen.maxWidth, it) else 0f,
-                    ))
-                },
-                onFullPenSettings = { editingPen = true },
-                onPickImage = {
-                    pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },
-                onAddText = { replacingText = null; textPosition = null; showTextBox = true; mode = EditMode.TEXT },
-                onLayers = { showLayers = true },
-                onVoice = { showVoice = true },
-                onStudio = { showStudio = true },
-                onAddPage = { addingPage = true },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
+            // Measure the top row first so a tall tool tray scrolls below it.
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                PhoneNoteTopBar(
+                    title = note.title.ifBlank { "Untitled" },
+                    pageLabel = "${currentPage + 1}/$pageCount",
+                    canUndo = canUndoNow,
+                    canRedo = canRedoNow,
+                    onBack = onBack,
+                    onUndo = {
+                        val pane = paneViews[activePane]?.takeIf { activePane != 0 }
+                        if (pane != null) pane.onUndo?.invoke() else { canvas?.undo(); edits++ }
+                    },
+                    onRedo = {
+                        val pane = paneViews[activePane]?.takeIf { activePane != 0 }
+                        if (pane != null) pane.onRedo?.invoke() else { canvas?.redo(); edits++ }
+                    },
+                    onPages = { showPages = !showPages },
+                    onSettings = { openSettings(SettingsPage.ROOT) },
+                )
+                PhoneNoteBottomDock(
+                    mode = mode,
+                    pen = pen,
+                    onMode = { picked ->
+                        canvas?.clearSelection()
+                        canvas?.clearImageSelection()
+                        canvas?.clearLassoSelection()
+                        mode = picked
+                    },
+                    onQuickColor = { rgb ->
+                        val alpha = pen.colorArgb and 0xFF000000.toInt()
+                        settings = settings + (mode to pen.copy(colorArgb = (rgb and 0xFFFFFF) or alpha))
+                    },
+                    onWidth = {
+                        settings = settings + (mode to pen.copy(
+                            width = it,
+                            maxWidth = if (pen.maxWidth > 0f) maxOf(pen.maxWidth, it) else 0f,
+                        ))
+                    },
+                    onFullPenSettings = { editingPen = true },
+                    onPickImage = {
+                        pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    onAddText = { replacingText = null; textPosition = null; showTextBox = true; mode = EditMode.TEXT },
+                    onLayers = { showLayers = true },
+                    onVoice = { showVoice = true },
+                    onStudio = { showStudio = true },
+                    onAddPage = { addingPage = true },
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
         }
 
         // Above the page and the bar, on the same glass as the bar.

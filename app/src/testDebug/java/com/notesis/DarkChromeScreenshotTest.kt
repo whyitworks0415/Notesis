@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import org.junit.Assert.assertTrue
@@ -154,6 +155,38 @@ class DarkChromeScreenshotTest {
             assertEquals(1, opened)
         }
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/compact-chrome-large-text.png")
+    }
+
+    @Test fun shortLibraryMenuScrollsWithoutLosingCreateOrClose() {
+        val look = SkinSettings(dynamicColor = false)
+        val expanded = androidx.compose.runtime.mutableStateOf(true)
+        var selected = false
+        compose.setContent {
+            MaterialTheme(colorScheme = skinColors(lookScheme(null, look), look)) {
+                ProvideSkin(look) {
+                    Box(Modifier.size(320.dp, 240.dp).background(MaterialTheme.colorScheme.background)) {
+                        NewNoteDial(
+                            open = expanded.value, onOpenChange = { expanded.value = it },
+                            options = List(7) { DialOption("Option $it", AppIcons.note) {} },
+                            backupOptions = listOf(DialOption("Save settings", AppIcons.settings) { selected = true }),
+                            phoneBar = {
+                                PhoneHomeBottomBar({}, {}, {}, {}, expanded.value, { expanded.value = !expanded.value })
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(L10n.tr("Backup & restore")).performScrollTo().assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(L10n.tr("New note")).assertIsDisplayed()
+        compose.onNodeWithContentDescription(L10n.tr("Close")).assertIsDisplayed()
+        compose.onNodeWithContentDescription(L10n.tr("Save settings")).performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertTrue(selected)
+            assertTrue(!expanded.value)
+        }
     }
 
     private fun checkOpaqueSidebar(dark: Boolean) {
