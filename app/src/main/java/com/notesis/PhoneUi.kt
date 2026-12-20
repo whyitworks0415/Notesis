@@ -328,7 +328,7 @@ internal fun PhoneNoteBottomDock(
                         size = btnSize,
                         label = "Tools",
                         onClick = { showPenTray = false; showMoreTray = !showMoreTray },
-                    ) { AppIcon(AppIcons.tools, "Tools", Modifier.size(21.dp)) }
+                    ) { AppIcon(AppIcons.functions, "Tools", Modifier.size(21.dp)) }
                 }
             }
         }

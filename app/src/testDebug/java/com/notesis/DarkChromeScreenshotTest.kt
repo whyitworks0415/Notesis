@@ -127,7 +127,7 @@ class DarkChromeScreenshotTest {
                             GlassMenuGrid(listOf(
                                 GlassToolbarAction("Add page", AppIcons.addPage) {},
                                 GlassToolbarAction("New folder", Reicons.Folder) {},
-                                GlassToolbarAction("Quick actions", AppIcons.tools) {},
+                                GlassToolbarAction("Quick actions", AppIcons.functions) {},
                             ), columns = 3)
                         }
                     }
