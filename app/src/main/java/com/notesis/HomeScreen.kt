@@ -1306,13 +1306,19 @@ internal fun HomeScreen(
             shown.filter { it.kind == NoteKind.MARKDOWN } else emptyList()
         val visibleNotes = (if (notesHidden) emptyList() else inkShown) + (if (markdownHidden) emptyList() else mdShown)
         val side = librarySide
+        val homeCandidate = DesignChoices.of(DesignArea.HOME)
         LazyVerticalGrid(
             state = gridState,
             // The library stops at its ends: no stretch, no bounce, as asked.
             overscrollEffect = null,
             // Two notes across even on a small phone: at the tablet's width a
             // 360 dp screen had room for one, as wide as the screen.
-            columns = GridCells.Adaptive(minSize = if (narrowLibrary) 148.dp else 176.dp),
+            // The drawn candidates (see [DesignChoices]): B lists in wide cards, D lays big covers out.
+            columns = GridCells.Adaptive(minSize = when (homeCandidate) {
+                DesignVariant.B -> 300.dp
+                DesignVariant.D -> 228.dp
+                else -> if (narrowLibrary) 148.dp else 176.dp
+            }),
             // The bar's height is padding inside the list rather than
             // around it, so the notes scroll under the glass instead of
             // stopping politely below it with nothing to frost.
@@ -1495,11 +1501,14 @@ internal fun HomeScreen(
                 }
             }
 
-            fun noteItems(list: List<NoteMeta>) = items(list, key = { it.id }, contentType = { it.kind }) { note ->
+            // [shelf]: a second card of a note already in the list, on the
+            // continue-writing shelf; it has its own key and is not a tile
+            // that drag-to-select counts.
+            fun noteItems(list: List<NoteMeta>, shelf: Boolean = false) = items(list, key = { if (shelf) "shelf:" + it.id else it.id }, contentType = { it.kind }) { note ->
                 // The guide's card is where the welcome folds into, and what its first mark points at.
-                Box((if (note.title == GuideNote.TITLE) Modifier.coachTarget(coachTargets, CoachTarget.GUIDE) else Modifier)
+                Box((if (note.title == GuideNote.TITLE && !shelf) Modifier.coachTarget(coachTargets, CoachTarget.GUIDE) else Modifier)
                     .then(itemMotion())
-                    .libraryTile(libraryTiles, note.id)) {
+                    .then(if (shelf) Modifier else Modifier.libraryTile(libraryTiles, note.id))) {
                 NoteCard(
                     note = note,
                     selected = note.id in selectedIds,
@@ -1586,6 +1595,16 @@ internal fun HomeScreen(
                 )
                 }
             }
+            // Candidate A: the notes opened last, on a shelf of their own above the rest.
+            if (homeCandidate == DesignVariant.A && results == null && folder.isBlank() && smartOpen == null &&
+                tagFilter == null && !selectionMode) {
+                val byId = notes.associateBy { it.id }
+                val shelf = opened.mapNotNull { byId[it] }.take(HOME_SHELF)
+                if (shelf.isNotEmpty()) {
+                    item(key = "shelf-heading", span = { GridItemSpan(maxLineSpan) }) { LibrarySection("Continue writing") }
+                    noteItems(shelf, shelf = true)
+                }
+            }
             // Handwritten notes, then Markdown, each under a heading that folds it away.
             if (inkShown.isNotEmpty()) {
                 item(key = "notes-heading", span = { GridItemSpan(maxLineSpan) }) {
@@ -1594,7 +1613,16 @@ internal fun HomeScreen(
                         homeStore.notesSectionHidden = notesHidden
                     }
                 }
-                if (!notesHidden) noteItems(inkShown)
+                // Candidate C: newest first under the day they were last changed.
+                if (!notesHidden && homeCandidate == DesignVariant.C && librarySort == LIBRARY_SORT_MODIFIED) {
+                    val now = System.currentTimeMillis()
+                    inkShown.groupBy { if (it.favorite) -1 else timeBucket(it.modified, now) }.toSortedMap().forEach { (bucket, group) ->
+                        item(key = "when:$bucket", span = { GridItemSpan(maxLineSpan) }) {
+                            LibrarySection(if (bucket < 0) "Favourites" else TIME_BUCKETS[bucket])
+                        }
+                        noteItems(group)
+                    }
+                } else if (!notesHidden) noteItems(inkShown)
             }
             // Markdown notes are cards like the rest, and under them the vault -
             // the folder of .md files kept outside the app - folds away on its own.

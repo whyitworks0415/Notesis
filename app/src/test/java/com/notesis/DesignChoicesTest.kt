@@ -46,4 +46,17 @@ class DesignChoicesTest {
     fun `every area has a name for each candidate`() {
         for (area in DesignArea.entries) for (v in DesignVariant.entries) assertTrue(area.nameOf(v).isNotBlank())
     }
+
+    @Test
+    fun `a note falls under the day it last changed`() {
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        val day = 86_400_000L
+        val now = 100 * day + 10 * 3_600_000L
+        assertEquals(0, timeBucket(now - 3_600_000L, now, utc))
+        assertEquals(1, timeBucket(100 * day - 1, now, utc))
+        assertEquals(2, timeBucket(now - 3 * day, now, utc))
+        assertEquals(3, timeBucket(now - 20 * day, now, utc))
+        assertEquals(4, timeBucket(now - 90 * day, now, utc))
+        assertEquals(TIME_BUCKETS.size, 5)
+    }
 }

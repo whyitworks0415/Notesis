@@ -20,6 +20,7 @@ internal enum class DesignArea(val title: String, val names: List<String>) {
     FUNCTIONS("Functions menu", listOf("Grouped by what it does", "Big four and a list", "Two panes", "Find and recent")),
     SETTINGS("Settings sidebar", listOf("Four groups", "Find and cards", "Icon rail", "This note and whole app")),
     PEN_POPUP("Pen settings", listOf("Stroke first, colour folded", "Saved pens first", "Three tabs", "Exact numbers")),
+    HOME("Library", listOf("Continue-writing shelf", "Wide cards", "By date", "Large covers")),
     SELECTION_BAR("Selection bar", listOf("Dark capsule", "Short bar with Done", "Size and colour on the bar", "Small sheet")),
     ;
 
@@ -157,4 +158,27 @@ internal object DesignChoices {
 
     private const val KEY = "design."
     private const val RECENT_KEY = "design.recentFunctions"
+}
+
+/** How many notes candidate A's continue-writing shelf holds. */
+internal const val HOME_SHELF = 4
+
+/** The headings of candidate C's library, by [timeBucket]. */
+internal val TIME_BUCKETS = listOf("Today", "Yesterday", "This week", "This month", "Earlier")
+
+/**
+ * Which of [TIME_BUCKETS] a note last changed at [modified] falls under, seen
+ * at [now]: by whole days in the tablet's time zone, so a note from late last
+ * night is yesterday's even an hour later.
+ */
+internal fun timeBucket(modified: Long, now: Long, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): Int {
+    fun day(t: Long) = Math.floorDiv(t + zone.getOffset(t), 86_400_000L)
+    val days = day(now) - day(modified)
+    return when {
+        days <= 0 -> 0
+        days == 1L -> 1
+        days < 7 -> 2
+        days < 31 -> 3
+        else -> 4
+    }
 }
