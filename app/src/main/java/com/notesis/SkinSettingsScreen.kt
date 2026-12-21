@@ -397,7 +397,7 @@ private suspend fun copyPreviewPhoto(context: Context, uri: Uri): Boolean = with
 }
 
 private enum class AppearanceGroup(val label: String) {
-    DISPLAY("Display"), STYLE("Style"), PANELS("Panels"), GLASS("Glass"), COLORS("Colors"), ICONS("Icons"), MOTION("Motion"),
+    DISPLAY("Display"), STYLE("Style"), LAYOUTS("Layouts"), PANELS("Panels"), GLASS("Glass"), COLORS("Colors"), ICONS("Icons"), MOTION("Motion"),
 }
 
 /**
@@ -498,6 +498,7 @@ internal fun AppearanceSettings(
                     )
                 }
                 AppearanceGroup.DISPLAY -> DisplayGroup()
+                AppearanceGroup.LAYOUTS -> DesignChoicesGroup()
                 AppearanceGroup.ICONS -> IconsGroup()
                 AppearanceGroup.MOTION -> MotionGroup()
                 AppearanceGroup.PANELS -> PanelsGroup(skin, settings, onChange)
@@ -1230,10 +1231,13 @@ private fun AccentPresets(current: Int, onPick: (Int) -> Unit) {
     }
 }
 
-/** Material's own primary, and eight more hues to leave it for. */
+/**
+ * The app's slate teal, and eight more quiet hues to leave it for: each is
+ * the soft end of its colour, so no choice makes the chrome shout.
+ */
 private val ACCENTS = listOf(
-    0xFF6750A4, 0xFF0A84FF, 0xFF00A03C, 0xFF00897B,
-    0xFF3F51B5, 0xFFEF6C00, 0xFFD8324B, 0xFFC2185B, 0xFF5A6472,
+    0xFF3F6B78, 0xFF4A6FA5, 0xFF5B7F5E, 0xFF3E7C74,
+    0xFF6A6497, 0xFFB07A4F, 0xFFA65B5B, 0xFF8F5E7E, 0xFF5E6670,
 ).map { it.toInt() }
 
 /**

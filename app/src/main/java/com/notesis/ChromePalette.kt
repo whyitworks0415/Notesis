@@ -33,24 +33,26 @@ internal fun readableChrome(foreground: Color, background: Color, minimum: Float
 
 /** Quiet mineral surfaces; wallpaper colours remain in the accent roles. No live effects. */
 internal fun materialStudioScheme(base: ColorScheme, dark: Boolean): ColorScheme {
+    // Warm paper and warm charcoal rather than blue-grey: the chrome reads
+    // as the desk the page lies on, soft and never louder than the ink.
     val surfaces = if (dark) base.copy(
-        background = Color(0xFF101319), surface = Color(0xFF141820),
-        surfaceDim = Color(0xFF101319), surfaceBright = Color(0xFF333D4D),
-        surfaceContainerLowest = Color(0xFF0B0E13), surfaceContainerLow = Color(0xFF1B2029),
-        surfaceContainer = Color(0xFF212733), surfaceContainerHigh = Color(0xFF29313E),
-        surfaceContainerHighest = Color(0xFF333D4D),
-        onSurface = Color(0xFFF1F4FA), onBackground = Color(0xFFF1F4FA),
-        onSurfaceVariant = Color(0xFFBAC5D5), surfaceVariant = Color(0xFF29313E),
-        outline = Color(0xFF8997AC), outlineVariant = Color(0xFF465165),
+        background = Color(0xFF151412), surface = Color(0xFF1A1917),
+        surfaceDim = Color(0xFF151412), surfaceBright = Color(0xFF3A3733),
+        surfaceContainerLowest = Color(0xFF100F0E), surfaceContainerLow = Color(0xFF201F1C),
+        surfaceContainer = Color(0xFF262421), surfaceContainerHigh = Color(0xFF2E2C28),
+        surfaceContainerHighest = Color(0xFF3A3733),
+        onSurface = Color(0xFFF1EEE8), onBackground = Color(0xFFF1EEE8),
+        onSurfaceVariant = Color(0xFFC4BEB3), surfaceVariant = Color(0xFF2E2C28),
+        outline = Color(0xFF948D82), outlineVariant = Color(0xFF4A4640),
     ) else base.copy(
-        background = Color(0xFFF4F5F8), surface = Color(0xFFFBFCFE),
-        surfaceDim = Color(0xFFDCE1EA), surfaceBright = Color.White,
-        surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF0F2F6),
-        surfaceContainer = Color(0xFFEBEEF3), surfaceContainerHigh = Color(0xFFE3E7EF),
-        surfaceContainerHighest = Color(0xFFDCE1EA),
-        onSurface = Color(0xFF1C2230), onBackground = Color(0xFF1C2230),
-        onSurfaceVariant = Color(0xFF515C6C), surfaceVariant = Color(0xFFE3E7EF),
-        outline = Color(0xFF69768A), outlineVariant = Color(0xFFBDC6D5),
+        background = Color(0xFFF3F1EC), surface = Color(0xFFFBFAF7),
+        surfaceDim = Color(0xFFE0DCD3), surfaceBright = Color.White,
+        surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF5F3EE),
+        surfaceContainer = Color(0xFFEFECE6), surfaceContainerHigh = Color(0xFFE9E5DE),
+        surfaceContainerHighest = Color(0xFFE2DED5),
+        onSurface = Color(0xFF22201C), onBackground = Color(0xFF22201C),
+        onSurfaceVariant = Color(0xFF5E5950), surfaceVariant = Color(0xFFE9E5DE),
+        outline = Color(0xFF7A7469), outlineVariant = Color(0xFFD3CEC4),
     )
     return readableScheme(surfaces)
 }

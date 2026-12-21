@@ -2438,18 +2438,18 @@ internal fun NoteScreen(
                 onWidthChange = { settingsWidth = it; penStore.settingsSidebarWidth = it },
                 quickActions = listOf(
                     GlassToolbarAction(if (docked) "Undock bar" else "Dock bar",
-                        if (docked) AppIcons.undock else AppIcons.dock, selected = docked) {
+                        if (docked) AppIcons.undock else AppIcons.dock, selected = docked, id = Fn.DOCK) {
                         docked = !docked
                         penStore.docked = docked
                     },
-                    GlassToolbarAction("Rotate · ${activeRotation().roundToInt()}°", AppIcons.rotate) {
+                    GlassToolbarAction("Rotate · ${activeRotation().roundToInt()}°", AppIcons.rotate, id = Fn.ROTATE) {
                         turnActivePart()
                     },
                     // The screen itself, not the page: whether the app turns with the tablet.
                     GlassToolbarAction(if (ScreenRotation.follows) "Screen turns" else "Screen held",
                         if (ScreenRotation.follows) AppIcons.rotate else Reicons.Lock,
-                        selected = !ScreenRotation.follows) { ScreenRotation.toggle(context) },
-                    GlassToolbarAction("Zoom · ${(zoom * 100).roundToInt()}%", AppIcons.zoom) { zoomMenu = true },
+                        selected = !ScreenRotation.follows, id = Fn.SCREEN) { ScreenRotation.toggle(context) },
+                    GlassToolbarAction("Zoom · ${(zoom * 100).roundToInt()}%", AppIcons.zoom, id = Fn.ZOOM) { zoomMenu = true },
                     GlassToolbarAction("Pages & search", AppIcons.search, selected = showPages) { showPages = !showPages },
                     // The calculator, the clock, the calendar and the to-do list, one panel.
                     GlassToolbarAction("Tools", AppIcons.tools) { Planner.show(Planner.lastPanel) },
@@ -4192,6 +4192,23 @@ internal fun LassoActions(
     /** Placed by [AnchoredMenu] next to the selection: it keeps clear of the bars itself. */
     floating: Boolean = false,
 ) {
+    val candidate = DesignChoices.of(DesignArea.SELECTION_BAR)
+    if (candidate != DesignVariant.CURRENT) {
+        val acts = buildList {
+            if (onCopy != null) add(SelectionAct("Copy", Reicons.ContentCopy, onClick = onCopy))
+            if (onCut != null) add(SelectionAct("Cut", Reicons.CropFree, onClick = onCut))
+            if (onDuplicate != null) add(SelectionAct("Duplicate", Reicons.AutoAwesomeMosaic, onClick = onDuplicate))
+            if (onRecolorTo == null && onRecolor != null) add(SelectionAct("Use current pen color", Reicons.Palette, onClick = onRecolor))
+            if (onLink != null) add(SelectionAct("Link", Reicons.Launch, onClick = onLink))
+            if (onAddToLibrary != null) add(SelectionAct("Add to library", Reicons.Bookmark, onClick = onAddToLibrary))
+            if (onGroup != null) add(SelectionAct(if (grouped) "Ungroup" else "Group", Reicons.Category) { onGroup(!grouped) })
+            if (onLock != null) add(SelectionAct(if (locked) "Unlock" else "Lock", Reicons.Lock) { onLock(!locked) })
+            add(SelectionAct("Delete", Reicons.Delete, danger = true, onClick = onDelete))
+        }
+        LassoActionsCandidate(candidate, count, acts, onTransform, recolorChoices, onRecolorTo, onDone,
+            if (floating) modifier else modifier.windowInsetsPadding(ChromeInsets).padding(Ui.Space.l))
+        return
+    }
     SkinSurface(
         modifier = if (floating) modifier else modifier
             .windowInsetsPadding(ChromeInsets)

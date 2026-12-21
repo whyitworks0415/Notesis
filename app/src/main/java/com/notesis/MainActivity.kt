@@ -317,7 +317,7 @@ class MainActivity : ComponentActivity() {
                 DisplayRate.apply(this@MainActivity)
             }
             // The app's own brightness and dimming, if set, on the window it draws in.
-            LaunchedEffect(Unit) { AppBrightness.load(this@MainActivity); HomeLooks.load(this@MainActivity) }
+            LaunchedEffect(Unit) { AppBrightness.load(this@MainActivity); HomeLooks.load(this@MainActivity); DesignChoices.load(this@MainActivity) }
             LaunchedEffect(AppBrightness.level, AppBrightness.screenLevel) { AppBrightness.apply(this@MainActivity) }
             // This tablet could not keep up: asked once whether to run light.
             if (JankWatch.suggest) {

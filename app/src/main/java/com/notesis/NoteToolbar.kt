@@ -725,31 +725,31 @@ internal fun Toolbar(
             functions = listOf(
                 // No reason under a greyed one: both buttons keep one height.
                 listOf(
-                    GlassToolbarAction("Undo", AppIcons.undo, enabled = canUndo, onClick = onUndo),
-                    GlassToolbarAction("Redo", AppIcons.redo, enabled = canRedo, onClick = onRedo),
+                    GlassToolbarAction("Undo", AppIcons.undo, enabled = canUndo, id = Fn.UNDO, onClick = onUndo),
+                    GlassToolbarAction("Redo", AppIcons.redo, enabled = canRedo, id = Fn.REDO, onClick = onRedo),
                 ),
                 listOf(
-                    GlassToolbarAction("Picture", AppIcons.picture, onClick = onPickImage),
+                    GlassToolbarAction("Picture", AppIcons.picture, id = Fn.PICTURE, onClick = onPickImage),
                     // The calculator, the clock, the calendar and the to-do list, one panel.
-                    GlassToolbarAction("Tools", AppIcons.tools, onClick = { Planner.show(Planner.lastPanel) }),
-                    GlassToolbarAction("Layers", AppIcons.layers, onClick = onLayers),
-                    GlassToolbarAction("Microphone", AppIcons.mic, selected = recording, onClick = onVoice),
-                    GlassToolbarAction("Capture", AppIcons.capture, selected = mode == EditMode.CAPTURE,
+                    GlassToolbarAction("Tools", AppIcons.tools, id = Fn.TOOLS, onClick = { Planner.show(Planner.lastPanel) }),
+                    GlassToolbarAction("Layers", AppIcons.layers, id = Fn.LAYERS, onClick = onLayers),
+                    GlassToolbarAction("Microphone", AppIcons.mic, selected = recording, id = Fn.MIC, onClick = onVoice),
+                    GlassToolbarAction("Capture", AppIcons.capture, selected = mode == EditMode.CAPTURE, id = Fn.CAPTURE,
                         onClick = { onMode(EditMode.CAPTURE) }),
-                    GlassToolbarAction("Text", AppIcons.text, selected = mode == EditMode.TEXT, onClick = onText),
+                    GlassToolbarAction("Text", AppIcons.text, selected = mode == EditMode.TEXT, id = Fn.TEXT, onClick = onText),
                 ),
                 listOf(
                     // The pages, contents, tape and other notes, with one search over them;
                     // a new page and a new note are added there.
-                    GlassToolbarAction("Pages & notes", AppIcons.search, onClick = onTogglePages),
-                    GlassToolbarAction("Split notes", AppIcons.split, selected = split, onClick = onSplit),
-                    GlassToolbarAction("Studio", AppIcons.ai, onClick = onWorkspace),
+                    GlassToolbarAction("Pages & notes", AppIcons.search, id = Fn.PAGES, onClick = onTogglePages),
+                    GlassToolbarAction("Split notes", AppIcons.split, selected = split, id = Fn.SPLIT, onClick = onSplit),
+                    GlassToolbarAction("Studio", AppIcons.ai, id = Fn.STUDIO, onClick = onWorkspace),
                 ),
                 listOf(
                     GlassToolbarAction(if (pinned) "Unpin bar" else "Pin to top", if (pinned) AppIcons.undock else AppIcons.dock,
-                        selected = pinned, onClick = onTogglePin),
-                    GlassToolbarAction("Tutorial", AppIcons.tutorial, onClick = { Onboarding.tutorialOpen = true }),
-                    GlassToolbarAction("Settings", AppIcons.settings, onClick = { onSettings(SettingsPage.ROOT) }),
+                        selected = pinned, id = Fn.PIN, onClick = onTogglePin),
+                    GlassToolbarAction("Tutorial", AppIcons.tutorial, id = Fn.TUTORIAL, onClick = { Onboarding.tutorialOpen = true }),
+                    GlassToolbarAction("Settings", AppIcons.settings, id = Fn.SETTINGS, onClick = { onSettings(SettingsPage.ROOT) }),
                 ),
             ),
             notes = otherNotes.map { other -> GlassToolbarAction(other.title, AppIcons.note) { onOpenNote(other) } },

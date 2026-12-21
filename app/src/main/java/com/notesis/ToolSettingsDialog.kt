@@ -246,6 +246,8 @@ internal fun PenDialog(
     var nibAngle by remember(pen) { mutableStateOf(pen.nibAngle) }
     var density by remember(pen) { mutableStateOf(pen.density) }
     var details by remember { mutableStateOf(false) }
+    // Which of the drawn layouts the panel is in (see [DesignChoices]).
+    val candidate = DesignChoices.of(DesignArea.PEN_POPUP)
     val joined = remember { store.colorPickerJoined }
     val opacity = allowsOpacity(mode)
     val range = PenStore.widthRange(mode, pen.copy(maxWidth = maxWidth))
@@ -314,7 +316,13 @@ internal fun PenDialog(
         },
     ) {
         val tabs = if (mode.tints) PenPanelTab.entries.toList() else listOf(PenPanelTab.SETTING)
-        if (tabs.size > 1) MorphSegments(tabs, tab, { it.label }, onSelect = { tab = it })
+        // Candidate B: the saved pens first, one tap to a whole pen.
+        if (candidate == DesignVariant.B && mode != EditMode.ERASE) SavedPensSection(
+            mode = mode, store = store, current = { current() },
+            onUse = { saved -> nib = saved.nib; takeUp(saved) },
+        )
+        if (tabs.size > 1 && (candidate == DesignVariant.CURRENT || candidate == DesignVariant.B))
+            MorphSegments(tabs, tab, { it.label }, onSelect = { tab = it })
         // The pen as it will draw, on both tabs, following every change.
         PenStrokePreview(
             width = width.coerceIn(range),
@@ -323,8 +331,7 @@ internal fun PenDialog(
             tool = drawing, nibAngle = nibAngle, pressure = pressure && mode == EditMode.PEN,
             modifier = Modifier.fillMaxWidth().height(PREVIEW_HEIGHT),
         )
-        val settingTab: @Composable () -> Unit = {
-            Column(verticalArrangement = Arrangement.spacedBy(GAP)) {
+        val widthPart: @Composable () -> Unit = {
                 if (mode == EditMode.ERASE) {
                     EraserSection(partialEraser, onPartialEraser, gestures, onGestures)
                     if (onClearPage != null || onClearAll != null) {
@@ -344,7 +351,9 @@ internal fun PenDialog(
                         }
                     }
                 }
-                WidthBlock(mode, width, range) { width = it }
+                if (candidate != DesignVariant.D) WidthBlock(mode, width, range) { width = it }
+        }
+        val kindPart: @Composable () -> Unit = {
                 if (mode == EditMode.PEN) {
                     MorphSegments(PEN_TYPES.map { it.first }, penTypeShown(nib),
                         label = { kind -> PEN_TYPES.first { it.first == kind }.second },
@@ -383,9 +392,17 @@ internal fun PenDialog(
                         PenExtraRow.NONE -> Spacer(Modifier.height(0.dp))
                     }
                 }
+        }
+        val switchesPart: @Composable () -> Unit = {
                 if (mode == EditMode.PEN) PanelSwitchRow("Pressure", pressure) { pressure = it }
                 if (mode in STRAIGHT_LINE_MODES) PanelSwitchRow("Straight line", straightLine) { straightLine = it }
                 if (freehand) PanelSwitchRow("Recognize shape", autoShapes) { autoShapes = it }
+        }
+        val settingTab: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(GAP)) {
+                widthPart()
+                kindPart()
+                switchesPart()
             }
         }
         val colorTab: @Composable () -> Unit = {
@@ -434,8 +451,63 @@ internal fun PenDialog(
                 }
             }
         }
-        EqualTabs(tabs.indexOf(tab).coerceAtLeast(0), animate,
-            tabs.map { if (it == PenPanelTab.COLOR) colorTab else settingTab })
+        when (candidate) {
+            DesignVariant.CURRENT, DesignVariant.B -> EqualTabs(tabs.indexOf(tab).coerceAtLeast(0), animate,
+                tabs.map { if (it == PenPanelTab.COLOR) colorTab else settingTab })
+            // A: the stroke and how it draws first, the colour folded under it.
+            DesignVariant.A -> {
+                settingTab()
+                if (mode.tints) {
+                    var colourOpen by remember { mutableStateOf(false) }
+                    Row(
+                        Modifier.fillMaxWidth().clip(Ui.Shape.chip).clickable { colourOpen = !colourOpen }
+                            .heightIn(min = Ui.Size.touchCompact).padding(horizontal = Ui.Space.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(26.dp).clip(CircleShape).background(Color(color.argb()))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape))
+                        Spacer(Modifier.width(Ui.Space.m))
+                        Text(if (colourOpen) "Hide colours" else "Colour", style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f))
+                    }
+                    if (colourOpen) colorTab()
+                }
+            }
+            // C: colour, width and the kind of pen as three tabs.
+            DesignVariant.C -> {
+                val names = (if (mode.tints) listOf("Color") else emptyList()) + listOf("Width", "Pen")
+                var three by remember { mutableStateOf(names.first()) }
+                MorphSegments(names, three, { it }, onSelect = { three = it })
+                val widthTab: @Composable () -> Unit = {
+                    Column(verticalArrangement = Arrangement.spacedBy(GAP)) { widthPart(); switchesPart() }
+                }
+                val kindTab: @Composable () -> Unit = {
+                    Column(verticalArrangement = Arrangement.spacedBy(GAP)) { kindPart() }
+                }
+                EqualTabs(names.indexOf(three).coerceAtLeast(0), animate, names.map { name ->
+                    when (name) {
+                        "Color" -> colorTab
+                        "Width" -> widthTab
+                        else -> kindTab
+                    }
+                })
+            }
+            // D: every value as a number to type.
+            DesignVariant.D -> {
+                widthPart()
+                WidthControls(mode, width) {
+                    width = it
+                    if (it > range.endInclusive) maxWidth = it
+                }
+                if (freehand) CompactNumber("Smoothing", stabilizer, 0..100, "%", Modifier.fillMaxWidth()) { stabilizer = it }
+                if (opacity) CompactNumber("Opacity", (color.alpha * 100).roundToInt(), 0..100, "%", Modifier.fillMaxWidth()) {
+                    color.alpha = it / 100f
+                }
+                if (mode.tints) HexField(color, opacity, Modifier.fillMaxWidth())
+                kindPart()
+                switchesPart()
+            }
+        }
 
         // The rest of this tool's settings, opened downward on demand.
         Row(
@@ -475,7 +547,7 @@ internal fun PenDialog(
             Column(verticalArrangement = Arrangement.spacedBy(GAP)) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text("Only this tool", style = MaterialTheme.typography.labelLarge)
-                if (mode != EditMode.ERASE) {
+                if (mode != EditMode.ERASE && candidate != DesignVariant.B) {
                     SavedPensSection(
                         mode = mode,
                         store = store,

@@ -307,7 +307,13 @@ data class SkinSettings(
         val DEFAULT_TINT = Color(0xFFFFFFFF).copy(alpha = 0.30f).toArgb()
         val DEFAULT_BORDER = Color.White.copy(alpha = 0.92f).toArgb()
         val DEFAULT_CONTENT = 0xFF1D1B20.toInt()
-        val DEFAULT_ACCENT = 0xFF6750A4.toInt()
+        /**
+         * A quiet slate teal: soft enough to sit beside any ink without
+         * shouting, dark enough for white lettering. Until 0.99.47 the default
+         * was Material's purple; an accent saved as that reads back as this.
+         */
+        val DEFAULT_ACCENT = 0xFF3F6B78.toInt()
+        internal val OLD_DEFAULT_ACCENT = 0xFF6750A4.toInt()
 
         fun fromJson(raw: String?): SkinSettings {
             val json = runCatching { JSONObject(raw.orEmpty()) }.getOrNull() ?: return SkinSettings()
@@ -329,7 +335,7 @@ data class SkinSettings(
                 tint = json.optInt("tint", d.tint),
                 border = json.optInt("border", d.border),
                 content = json.optInt("content", d.content),
-                accent = json.optInt("accent", d.accent),
+                accent = json.optInt("accent", d.accent).let { if (it == OLD_DEFAULT_ACCENT) d.accent else it },
                 frostCorner = json.optDouble("corner", d.frostCorner.toDouble()).toFloat(),
                 liquidGlassClarity = json.optDouble("spotiglassClarity", d.liquidGlassClarity.toDouble())
                     .toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: d.liquidGlassClarity,
@@ -347,7 +353,7 @@ data class SkinSettings(
                 ios = IosGlass.fromJson(json.optJSONObject("ios")),
                 mornye = MornyeGlass.fromJson(json.optJSONObject("mornye")),
                 // Saved before the switch: on only if the accent was never changed.
-                dynamicColor = json.optBoolean("dynamicColor", json.optInt("accent", d.accent) == d.accent),
+                dynamicColor = json.optBoolean("dynamicColor", json.optInt("accent", d.accent).let { it == d.accent || it == OLD_DEFAULT_ACCENT }),
                 amoled = json.optBoolean("amoled", d.amoled),
                 toolbarClarity = json.unit("toolbarClarity", d.toolbarClarity),
                 popupClarity = json.unit("popupClarity", d.popupClarity),

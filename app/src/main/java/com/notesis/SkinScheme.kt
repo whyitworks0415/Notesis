@@ -38,8 +38,10 @@ fun schemeFrom(
     val seed = Hsl.of(accent)
     // A colour dragged to the grey end of the picker should still theme the app
     // rather than turning every container into a slab of the same grey, and one
-    // at the far end should not make the containers glow.
-    val chroma = seed.saturation.coerceIn(0.18f, 0.86f)
+    // at the far end should not make the containers glow. The ceiling is low
+    // on purpose: the whole app is meant to read soft, so even a loud pick
+    // comes out as its calmer cousin.
+    val chroma = seed.saturation.coerceIn(0.16f, 0.52f)
     val primary = Palette(seed.hue, chroma)
     // Material's secondary is the same hue gone quiet; the tertiary is a turn
     // round the wheel, which is what keeps a one-colour theme from being flat.

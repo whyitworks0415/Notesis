@@ -2185,3 +2185,46 @@ Write by hand on page {1} of “{0}”: “{2}”	“{0}” {1}쪽에 손글씨�
 Write by hand beside the pages of “{0}”: “{1}”	“{0}” 페이지 밖에 손글씨로 쓰기: “{1}”
 Write neatly on a page	페이지에 깔끔하게 쓰기
 Adds text or handwriting to a page so it reads well, then checks it.	읽기 좋게 글이나 손글씨를 페이지에 넣고, 넣은 뒤 확인합니다.
+Functions menu	기능 메뉴
+Settings sidebar	설정 사이드바
+Grouped by what it does	하는 일로 묶기
+Big four and a list	큰 칸 넷과 목록
+Two panes	두 칸
+Find and recent	찾기와 최근
+Four groups	네 묶음
+Find and cards	찾기와 카드
+Icon rail	아이콘 줄
+This note and whole app	이 노트와 앱 전체
+As it was	원래대로
+View	보기
+Helpers	도우미
+Bar	바
+Recent	최근
+Find a function	기능 찾기
+Nothing by that name	그런 이름이 없어요
+On	켜짐
+Bar size & place	바 크기·위치
+Connections	연결
+Keeping	관리
+Find a setting	설정 찾기
+Whole app	앱 전체
+Layouts	배치
+Pen, touch, appearance, the toolbar, web and AI, saving and diagnostics are under Whole app.	펜, 손가락, 모양, 툴바, 웹과 AI, 저장, 진단은 '앱 전체'에 있어요.
+Try the drawn layouts where they are used. Each part keeps its choice; – is the layout as it was.	그려 둔 배치를 실제 화면에서 바꿔 보세요. 부분마다 고른 것이 남고, –는 원래 배치예요.
+Insert	넣기
+Stroke first, colour folded	획 먼저, 색은 접어 두기
+Saved pens first	저장한 펜 먼저
+Three tabs	탭 셋
+Exact numbers	숫자로 정확히
+Hide colours	색 접기
+Selection bar	선택 바
+Dark capsule	어두운 알약
+Short bar with Done	짧은 바와 완료
+Size and colour on the bar	크기·색을 바에서 바로
+Small sheet	작은 시트
+Smaller	작게
+Larger	크게
+Turn	돌리기
+Turn 15°	15° 돌리기
+Pen colour	펜 색
+Drag to move. A delete can be undone.	끌어서 옮겨요. 지운 것은 실행 취소로 되돌릴 수 있어요.

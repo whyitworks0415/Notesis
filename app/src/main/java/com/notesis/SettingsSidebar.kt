@@ -467,6 +467,13 @@ internal fun NoteSettingsSidebar(
         modifier = modifier,
         appear = appear,
     ) {
+        // Candidate C puts every section down the side, one tap apart.
+        val rail = DesignChoices.of(DesignArea.SETTINGS) == DesignVariant.C
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val beta = remember { AppUpdate.isBeta(context) || isLabInstall(context) }
+        Row(Modifier.fillMaxSize()) {
+        if (rail) SettingsRail(settingsSections(beta), nav.current) { onNav(SidebarNav.at(it)) }
+        Box(Modifier.weight(1f).fillMaxHeight()) {
         AnimatedContent(targetState = nav, contentKey = { it.current },
             transitionSpec = {
                 if (!moves) EnterTransition.None togetherWith ExitTransition.None
@@ -507,6 +514,8 @@ internal fun NoteSettingsSidebar(
                 Box(Modifier.fillMaxSize()) { content() }
             }
         }
+        }
+        }
     }
 }
 
@@ -521,6 +530,11 @@ internal fun NoteSettingsSidebar(
 private fun SettingsRoot(quickActions: List<GlassToolbarAction>, onOpen: (SettingsPage) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val beta = remember { AppUpdate.isBeta(context) || isLabInstall(context) }
+    val candidate = DesignChoices.of(DesignArea.SETTINGS)
+    if (candidate != DesignVariant.CURRENT) {
+        SettingsRootCandidate(candidate, quickActions, settingsSections(beta), onOpen)
+        return
+    }
     if (quickActions.isNotEmpty()) {
         SettingsSectionHeader("Quick actions")
         QuickActionGrid(quickActions)
@@ -562,7 +576,7 @@ private fun QuickActionGrid(actions: List<GlassToolbarAction>) {
 
 private val QUICK_ACTION_HEIGHT = 72.dp
 
-private fun SettingsPage.icon(): ImageVector = when (this) {
+internal fun SettingsPage.icon(): ImageVector = when (this) {
     SettingsPage.ROOT -> AppIcons.settings
     SettingsPage.PEN -> AppIcons.penSettings
     SettingsPage.APPEARANCE -> AppIcons.appearance

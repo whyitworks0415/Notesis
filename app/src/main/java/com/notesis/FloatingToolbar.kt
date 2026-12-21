@@ -429,6 +429,8 @@ internal data class GlassToolbarAction(
     val disabledReason: String? = null,
     /** Opens the list of other notes inside the menu rather than acting and closing it. */
     val opensNotes: Boolean = false,
+    /** What it is ([Fn]), for a layout candidate to place it by; empty for an action no layout names. */
+    val id: String = "",
     val onClick: () -> Unit,
 )
 
@@ -443,7 +445,7 @@ internal fun RoundBarButton(label: String, icon: ImageVector, onClick: () -> Uni
 }
 
 @Composable
-private fun GlassActionButton(
+internal fun GlassActionButton(
     label: String, icon: ImageVector? = null, modifier: Modifier = Modifier,
     selected: Boolean = false, enabled: Boolean = true, iconOnly: Boolean = false,
     /** A round button of the bar's own material, standing on its own: the Functions button of the smaller bars. */
@@ -1108,6 +1110,7 @@ private fun ToolbarMenuContent(
     onSizeLevel: (Int) -> Unit, onPick: (GlassToolbarTool) -> Unit,
 ) {
     val placed = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val candidate = DesignChoices.of(DesignArea.FUNCTIONS)
     Column(Modifier
         // A panel opened from the menu - Tools - grows out of the button tapped in it.
         .onGloballyPositioned { placed[0] = it }
@@ -1125,12 +1128,17 @@ private fun ToolbarMenuContent(
                 ToolbarMenu.NOTES -> "Notes"
                 ToolbarMenu.AI -> "AI"
             }, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            if (candidate != DesignVariant.CURRENT && page == ToolbarMenu.FUNCTIONS) FunctionsHeaderActions(functions)
             IconButton(onClick = onClose, Modifier.size(Ui.Size.touchCompact)) {
                 AppIcon(AppIcons.close, "Close menu")
             }
         }
         when (page) {
-            ToolbarMenu.FUNCTIONS -> {
+            ToolbarMenu.FUNCTIONS -> if (candidate != DesignVariant.CURRENT) {
+                FunctionsCandidate(candidate, sizeLevel, mode, config, functions,
+                    onOpenNotes = { onPage(ToolbarMenu.NOTES) }, onClose = onClose,
+                    onSizeLevel = onSizeLevel, onPick = onPick)
+            } else {
                 Text("Toolbar size", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ToolbarStageSelector(sizeLevel, onSelect = { onClose(); onSizeLevel(it) })
