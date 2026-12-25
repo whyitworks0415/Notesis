@@ -100,6 +100,8 @@ S6 Lite, SM-P61x/P62x). Kotlin, Jetpack Compose for the chrome, a custom
   animation stays in `archive/popup-pour`.
   New things that appear grow out of what made them (`PopupGrowth`,
   `revealOutOf`).
+- Before changing the note screen's toolbar, glass or spacing, read
+  `docs/design-writing-screen.md`.
 - Icons are static Material Symbols by default, with Reicons
   available as a saved choice. Keep the animated glyph player removed; motion
   belongs to controls, selection and navigation instead.
