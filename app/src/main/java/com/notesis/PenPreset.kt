@@ -247,17 +247,11 @@ class PenStore(context: Context) {
         get() = prefs.getInt("toolbarSize", 0).coerceIn(0, 3)
         set(value) = prefs.edit().putInt("toolbarSize", value.coerceIn(0, 3)).apply()
 
-    /** How wide the settings sidebar was left, in dp; clamped to the screen when it opens. */
+    /** How wide the side panel was left, in dp, whichever tab it showed (see [SidePanel]); clamped to the screen when it opens. */
     var settingsSidebarWidth: Float
         get() = prefs.getFloat("settingsSidebarWidth", SETTINGS_SIDEBAR_DEFAULT_DP)
             .takeIf { it.isFinite() && it > 0f } ?: SETTINGS_SIDEBAR_DEFAULT_DP
         set(value) = prefs.edit().putFloat("settingsSidebarWidth", value).apply()
-
-    /** How wide the page panel was left, in dp; clamped to the window when it opens. */
-    var pageSidebarWidth: Float
-        get() = prefs.getFloat("pageSidebarWidth", PAGE_SIDEBAR_DEFAULT_DP)
-            .takeIf { it.isFinite() && it > 0f } ?: PAGE_SIDEBAR_DEFAULT_DP
-        set(value) = prefs.edit().putFloat("pageSidebarWidth", value).apply()
 
     /** How many page pictures the page panel puts on a row. */
     var pageGridColumns: Int
@@ -453,7 +447,7 @@ class PenStore(context: Context) {
     /**
      * How the chrome is dressed. Material until someone says otherwise. Read
      * through [Skin.fromName], so the retired lens skin - here or in an
-     * imported settings file - comes back as Liquid glass.
+     * imported settings file - comes back as iOS.
      */
     var skin: Skin
         get() = Skin.fromName(prefs.getString(SKIN, null))

@@ -24,7 +24,7 @@ import kotlin.math.sqrt
  * Shader adapted from QWEA0/Liquid-Glass-Android (MIT, Copyright (c) 2025-2026
  * pandadog): the merge with a second shape and the touch bulge are left out;
  * edge absorption, body shade and an overall opacity are added so the same
- * pass draws liquid_glass_widgets' iOS material too (see [LiquidStyle.IOS]).
+ * pass draws liquid_glass_widgets' iOS material too (see [IosGlass]).
  */
 private const val LIQUID_LENS_AGSL = """
 uniform shader content;

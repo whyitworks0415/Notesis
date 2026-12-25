@@ -769,91 +769,43 @@ private fun PanelsGroup(skin: Skin, settings: SkinSettings, onChange: (SkinSetti
         ChromeRole.POPUP -> "Popup" to "Tool settings popups, the New note menu, dialogs and context menus."
         ChromeRole.BUTTON -> "Button" to "Floating action buttons, round buttons and quick pills."
     }
-    ChromeRoleControls(activeRole, roleTitle, roleNote, settings, onChange, solidStyle)
+    ChromeRoleControls(activeRole, roleTitle, roleNote, settings, onChange, solidStyle, iosLook = skin.isRefractive)
     AppearanceSlider("Dim behind popups", "%.0f%%".format(settings.popupDim * 100), settings.popupDim,
         SkinSettings.POPUP_DIM_RANGE, step = 0.01f, default = defaults.popupDim,
         note = "How much the page darkens behind a tool or pen panel.",
     ) { onChange(settings.copy(popupDim = it)) }
-    val ownRecipe = skin == Skin.LIQUID_GLASS && settings.liquidStyle != LiquidStyle.NOTESIS
-    if (ownRecipe) {
-        SettingsNote("${settings.liquidStyle.label} sets its corner, blur, surface, rim and motion in Glass, " +
-            "with the numbers its project uses.")
+    if (skin == Skin.LIQUID_GLASS) {
+        SettingsNote("iOS sets its corner, blur, surface, rim and motion in Glass.")
         return
     }
     // One corner for every style: the toolbar, its menus and the panels take
     // the same curve whichever style is on (see [chromeCorner]).
     AppearanceSlider("Corner radius", "%.0f dp".format(settings.corner), settings.corner,
         SkinSettings.CORNER_RANGE, step = 1f, default = defaults.corner,
-        note = "Shared by Material, Glassmorphism and Liquid glass. Liquid glass's other recipes keep their own.",
+        note = "Shared by Material and Glassmorphism. iOS keeps its own, in Glass.",
     ) { onChange(settings.copy(corner = it)) }
     AppearanceSlider("Frost", "%.0f%%".format(settings.frost * 100), settings.frost, 0f..1f,
         step = 0.01f, default = defaults.frost,
         note = "How much the page behind is blurred, and how much colour comes through the blur.",
         disabledReason = if (skin.isSolid) "${skin.label} panels are solid" else null,
     ) { onChange(settings.withFrost(it)) }
-    if (skin == Skin.LIQUID_GLASS) {
-        AppearanceSlider("Transparency", "%.0f%%".format(settings.transparency * 100), settings.transparency, 0f..1f,
-            step = 0.01f, default = defaults.transparency,
-            note = "0% is solid, 100% clear glass - the panels and the toolbar together. " +
-                "Menus and the pen panel stay solid enough to read.",
-        ) { onChange(settings.withTransparency(it)) }
-        AppearanceSlider("Reflection", "%.0f%%".format(settings.reflection * 100), settings.reflection,
-            SkinSettings.REFLECTION_RANGE, step = 0.01f, default = defaults.reflection,
-            note = "The light the glass catches: its bright rim and the sheen across its top.",
-        ) { onChange(settings.copy(reflection = it)) }
-    }
 }
 
 @Composable
 private fun GlassGroup(skin: Skin, settings: SkinSettings, onChange: (SkinSettings) -> Unit, onSkin: (Skin) -> Unit) {
     if (!skin.isRefractive) {
-        SettingsNote("Glass optics belong to the Liquid glass style; ${skin.displayName} has none.")
+        SettingsNote("Glass optics belong to the iOS style; ${skin.displayName} has none.")
         OutlinedButton(onClick = { onSkin(Skin.LIQUID_GLASS) }, modifier = Modifier.heightIn(min = 48.dp)) {
-            Text("Use Liquid glass")
+            Text("Use iOS")
         }
         return
     }
-    when (settings.liquidStyle) {
-        LiquidStyle.IOS -> {
-            IosGlassControls(settings.ios, settings.accent, settings.themeMode == AppThemeMode.DARK) {
-                onChange(settings.copy(ios = it))
-            }
-            return
-        }
-        LiquidStyle.MORNYE -> {
-            MornyeGlassControls(settings.mornye, settings.accent, settings.themeMode == AppThemeMode.DARK) {
-                onChange(settings.copy(mornye = it))
-            }
-            return
-        }
-        LiquidStyle.NOTESIS -> Unit
+    IosGlassControls(settings.ios, settings.accent, settings.themeMode == AppThemeMode.DARK) {
+        onChange(settings.copy(ios = it))
     }
-    val defaults = SkinSettings()
-    SettingsSectionHeader("Lens")
-    AppearanceSlider("Depth", "%.0f dp".format(settings.depth), settings.depth, SkinSettings.DEPTH_RANGE,
-        step = 1f, default = defaults.depth,
-        note = "How far in from the edge the glass bends the page, and how strongly.",
-    ) { onChange(settings.withDepth(it)) }
-    Text("Lens direction", style = MaterialTheme.typography.bodyLarge)
-    LiquidSegmentedControl(
-        segments = RefractionDirection.entries.map { it.displayName },
-        selectedIndex = settings.refractionDirection.ordinal,
-        onSelected = { index -> onChange(settings.copy(refractionDirection = RefractionDirection.entries[index])) },
-        modifier = Modifier.fillMaxWidth(),
-        useLiquidGlass = false,
-    )
-    SettingsNote("Raised is a lens standing above the page, pressed in a lens sunk into it.")
-    if (skin == Skin.LIQUID_GLASS) {
-        SettingsSectionHeader("Touch")
-        AppearanceSlider("Interaction strength", "%.0f%%".format(settings.liquidGlassResponse * 100),
-            settings.liquidGlassResponse, 0f..1f, step = 0.01f, default = defaults.liquidGlassResponse,
-            note = "How far the lens stretches and lifts on press and slide.",
-        ) { onChange(settings.copy(liquidGlassResponse = it)) }
-    }
-    SettingsNote("Sliders, switches and segmented controls keep their own glass, whatever is set here.")
 }
 
-/** The three motion switches every recipe has: on, the project's; off, this app's as before. */
+/** The three motion switches the glass has: on, the project's; off, this app's as before. */
 @Composable
 private fun ProjectMotionControls(m: ProjectMotion, project: String, onChange: (ProjectMotion) -> Unit) {
     SettingsSectionHeader("Motion")
@@ -870,11 +822,9 @@ private fun ProjectMotionControls(m: ProjectMotion, project: String, onChange: (
 @Composable
 private fun IosGlassControls(g: IosGlass, appAccent: Int, dark: Boolean, onChange: (IosGlass) -> Unit) {
     val d = IosGlass()
-    SettingsNote("iOS together with Mornye: iOS's glass, with Mornye's colours, its continuous corners and its " +
-        "menus that pour out of their button.")
-    MornyeAccentPicker(g.accent, appAccent, dark) { onChange(g.copy(accent = it)) }
+    IosAccentPicker(g.accent, appAccent, dark) { onChange(g.copy(accent = it)) }
     SettingsToggle("Smooth corners", g.smoothCorners, { onChange(g.copy(smoothCorners = it)) },
-        hint = "Mornye's squircle: the corner eases out of the straight edge instead of turning on a circle.")
+        hint = "The corner eases out of the straight edge instead of turning on a circle.")
     if (g.parts.clearLayer) {
         SettingsNote("The clear layer uses full resolution to keep fine lines steady while the page moves.")
     } else if (g.parts.frostLayer) {
@@ -1007,19 +957,20 @@ private fun ChromeRoleControls(
     settings: SkinSettings,
     onChange: (SkinSettings) -> Unit,
     disabledReason: String?,
+    iosLook: Boolean,
 ) {
     Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = Ui.Space.s))
     SettingsNote(note)
-    val blurRange = if (settings.liquidStyle == LiquidStyle.IOS) IosGlass.BLUR_RANGE else SkinSettings.BLUR_RANGE
-    val blurVal = settings.blurOf(role).coerceIn(blurRange)
+    val blurRange = if (iosLook) IosGlass.BLUR_RANGE else SkinSettings.BLUR_RANGE
+    val blurVal = settings.blurOf(role, iosLook).coerceIn(blurRange)
     AppearanceSlider("Blur", "%.1f dp".format(blurVal), blurVal, blurRange, step = 0.5f,
-        default = if (settings.liquidStyle == LiquidStyle.IOS) settings.ios.blur else settings.blur,
+        default = if (iosLook) settings.ios.blur else settings.blur,
         note = "Blur radius for this surface alone.",
         disabledReason = disabledReason,
     ) { onChange(settings.withRole(role, blurOverride = it)) }
-    val frostVal = settings.frostOf(role)
+    val frostVal = settings.frostOf(role, iosLook)
     AppearanceSlider("Frost", "%.0f%%".format(frostVal * 100), frostVal, 0f..1f, step = 0.01f,
-        default = if (settings.liquidStyle == LiquidStyle.IOS) (settings.ios.frost / IosGlass.FROST_RANGE.endInclusive).coerceIn(0f, 1f) else settings.frost,
+        default = if (iosLook) (settings.ios.frost / IosGlass.FROST_RANGE.endInclusive).coerceIn(0f, 1f) else settings.frost,
         note = "Frost strength and colour lift for this surface alone.",
         disabledReason = disabledReason,
     ) { onChange(settings.withRole(role, frostOverride = it)) }
@@ -1079,16 +1030,16 @@ private fun lightAngleLabel(angle: Float): String = when (angle.roundToInt()) {
     else -> "%.0f°".format(angle)
 }
 
-/** The accent the Mornye and iOS looks build their colours from: iOS's system colours, or the app's own. */
+/** The accent the iOS look builds its colours from: iOS's system colours, or the app's own. */
 @Composable
-private fun MornyeAccentPicker(chosen: MornyeAccent, appAccent: Int, dark: Boolean, onPick: (MornyeAccent) -> Unit) {
+private fun IosAccentPicker(chosen: IosAccent, appAccent: Int, dark: Boolean, onPick: (IosAccent) -> Unit) {
     SettingsSectionHeader("Accent")
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(Ui.Space.s),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        MornyeAccent.entries.forEach { accent ->
+        IosAccent.entries.forEach { accent ->
             val picked = chosen == accent
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Ui.Space.xs)) {
                 Box(
@@ -1105,29 +1056,6 @@ private fun MornyeAccentPicker(chosen: MornyeAccent, appAccent: Int, dark: Boole
         }
     }
     SettingsNote("App accent follows the colour set in Colours below.")
-}
-
-/** Mornye's glass: how clear it is, its rim, its corner and the accent its colours are built from. */
-@Composable
-private fun MornyeGlassControls(m: MornyeGlass, appAccent: Int, dark: Boolean, onChange: (MornyeGlass) -> Unit) {
-    val d = MornyeGlass()
-    SettingsNote("From Mornye (LGPL-3.0), written again from its numbers: a white body that clears as the clarity " +
-        "rises, a gentle lens, a fine lit rim and iOS's grouped colours. Bars take its clear tint, panels and menus " +
-        "its stronger one so their words read.")
-    MornyeAccentPicker(m.accent, appAccent, dark) { onChange(m.copy(accent = it)) }
-    SettingsSectionHeader("Glass")
-    AppearanceSlider("Clarity", "%.0f%%".format(m.clarity * 100), m.clarity, 0f..1f, step = 0.05f, default = d.clarity,
-        note = "Higher shows more of the page and blurs it less. Below 20% the glass is a plain tinted surface.",
-    ) { onChange(m.copy(clarity = it)) }
-    SettingsToggle("Glass outlines", m.outlines, { onChange(m.copy(outlines = it)) },
-        hint = "A hairline edge with a lit rim inside it.")
-    SettingsToggle("Smooth corners", m.smoothCorners, { onChange(m.copy(smoothCorners = it)) },
-        hint = "Mornye's squircle: the corner eases out of the straight edge instead of turning on a circle.")
-    AppearanceSlider("Corner radius", "%.0f dp".format(m.corner), m.corner, SkinSettings.CORNER_RANGE, step = 1f,
-        default = d.corner, note = "32 by default, as its panels.",
-    ) { onChange(m.copy(corner = it)) }
-    ProjectMotionControls(m.motion, "Mornye") { onChange(m.copy(motion = it)) }
-    OutlinedButton(onClick = { onChange(d.copy(accent = m.accent)) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Back to the defaults") }
 }
 
 @Composable
@@ -1149,8 +1077,8 @@ private fun ColorsGroup(skin: Skin, settings: SkinSettings, onChange: (SkinSetti
             disabledReason = if (settings.themeMode != AppThemeMode.DARK) "Used in dark mode" else null,
         )
     }
-    if (skin == Skin.LIQUID_GLASS && settings.liquidStyle != LiquidStyle.NOTESIS) {
-        SettingsNote("${settings.liquidStyle.label} builds its colours from its own accent, chosen in Glass. The ink below still applies.")
+    if (skin == Skin.LIQUID_GLASS) {
+        SettingsNote("iOS builds its colours from its own accent, chosen in Glass. The ink below still applies.")
     }
     SettingsSectionHeader("Cards and buttons")
     ColorSlot.entries.forEach { slot ->

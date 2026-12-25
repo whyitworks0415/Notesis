@@ -72,9 +72,9 @@ fun LiquidGlassButton(
     val liquidSkin = LocalSkin.current == Skin.LIQUID_GLASS
     val response = if (liquidSkin) look.liquidGlassResponse else 1f
     // The round corner every glass surface takes now, the outline Backdrop can use.
-    val shape = if (liquidSkin) RoundedCornerShape(look.glassCorner.coerceIn(SkinSettings.CORNER_RANGE).dp) else CircleShape
+    val shape = if (liquidSkin) RoundedCornerShape(look.ios.corner.coerceIn(SkinSettings.CORNER_RANGE).dp) else CircleShape
     var expanded by remember { mutableStateOf(false) }
-    // A recipe with its own press switched on answers it its way.
+    // The iOS look, its press switched on, answers its own way.
     val recipe = if (liquidSkin) look.pressRecipe() else null
     var buttonSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     val density = androidx.compose.ui.platform.LocalDensity.current.density

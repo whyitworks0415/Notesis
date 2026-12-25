@@ -117,7 +117,6 @@ internal class PopupGrowth(shown: Boolean) {
 @Composable
 internal fun rememberPopupGrowth(shown: Boolean): PopupGrowth {
     val iosStyle = LocalSkin.current == Skin.LIQUID_GLASS &&
-        LocalSkinSettings.current.liquidStyle == LiquidStyle.IOS &&
         LocalSkinSettings.current.ios.motion.open
     return remember { PopupGrowth(shown) }.apply { iosMotion = iosStyle }
 }

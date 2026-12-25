@@ -457,7 +457,8 @@ internal fun NoteScreen(
     // reopening paid the cold start and the login handshake all over again.
     val browser = remember { mutableStateOf<android.webkit.WebView?>(null) }
     var browserGeneration by remember { mutableIntStateOf(0) }
-    var webWidth by remember { mutableStateOf(WEB_PANEL_WIDTH) }
+    /** The site to come back to when the side panel returns to its web tab. */
+    var lastWebUrl by remember { mutableStateOf<String?>(null) }
     val draftWebWidth = remember { mutableStateOf<Dp?>(null) }
     // Where the finger has taken the panel's edge, unclamped: past the narrowest, letting go closes it.
     val webReach = remember { mutableStateOf<Dp?>(null) }
@@ -828,7 +829,7 @@ internal fun NoteScreen(
     var liveBarWidth by remember { mutableStateOf<Dp?>(null) }
     val floatingBarWidth = animateDpAsState(
         liveBarWidth ?: minOf(barRoom, wantedBarWidth),
-        // Material and Glassmorphism switch sizes at once; only Liquid glass morphs.
+        // Material and Glassmorphism switch sizes at once; only iOS morphs.
         when {
             liveBarWidth != null -> snap()
             toolbarEffects -> ToolbarMotion.spec()
@@ -856,7 +857,6 @@ internal fun NoteScreen(
     // taps on the page's right edge (see EDGE_HIDE_CHROME).
     val chromeHide = rememberChromeHideState(toolbarEffects)
     val chromeAway = { chromeHide.away.value }
-    var pageSidebarWidth by remember { mutableFloatStateOf(penStore.pageSidebarWidth) }
     var pageGridColumns by remember { mutableIntStateOf(penStore.pageGridColumns) }
     // Whether the pen put the panel away. It then goes in one frame, without
     // the slide: a panel of glass and thumbnails animating out is GPU and UI
@@ -870,23 +870,40 @@ internal fun NoteScreen(
     var goToPage by remember { mutableStateOf(false) }
     /** Where the settings sidebar is, or null while it is closed. */
     var settingsNav by remember { mutableStateOf<SidebarNav?>(null) }
-    var settingsWidth by remember { mutableFloatStateOf(penStore.settingsSidebarWidth) }
     fun openSettings(page: SettingsPage) { settingsNav = SidebarNav.at(page) }
-    // The edge holds one panel: the pages (and the search in them), settings, layers or the agent.
-    // Opening one puts the one there away rather than stacking them.
-    var sheetShown by remember { mutableStateOf<SideSheetSlot?>(null) }
-    LaunchedEffect(showPages, settingsNav != null, showLayers, AgentChat.open) {
-        val opened = listOfNotNull(
+    // The edge holds one panel with a tab for each of these (see SidePanel).
+    // Opening one puts it in the place of the one there rather than stacking
+    // them. The web in a window of its own is not in the panel.
+    val sidePanel = remember {
+        fun close(slot: SideSheetSlot) = when (slot) {
+            SideSheetSlot.PAGES -> showPages = false
+            SideSheetSlot.LAYERS -> showLayers = false
+            SideSheetSlot.AGENT -> AgentChat.open = false
+            SideSheetSlot.WEB -> webUrl = null
+            SideSheetSlot.SETTINGS -> settingsNav = null
+        }
+        fun opened() = listOfNotNull(
             SideSheetSlot.PAGES.takeIf { showPages }, SideSheetSlot.SETTINGS.takeIf { settingsNav != null },
             SideSheetSlot.LAYERS.takeIf { showLayers }, SideSheetSlot.AGENT.takeIf { AgentChat.open },
+            SideSheetSlot.WEB.takeIf { webUrl != null && !webPopup },
         )
-        val keep = nextSideSheet(sheetShown, opened)
-        if (keep != SideSheetSlot.PAGES) showPages = false
-        if (keep != SideSheetSlot.SETTINGS) settingsNav = null
-        if (keep != SideSheetSlot.LAYERS) showLayers = false
-        if (keep != SideSheetSlot.AGENT) AgentChat.open = false
-        sheetShown = keep
+        SidePanelHost(::opened, ::close, pick = { slot ->
+            // All in one go, so no frame has two parts in it, or none.
+            opened().forEach { if (it != slot) close(it) }
+            when (slot) {
+                SideSheetSlot.PAGES -> showPages = true
+                SideSheetSlot.LAYERS -> showLayers = true
+                SideSheetSlot.AGENT -> AgentChat.show(context)
+                SideSheetSlot.WEB -> if (webUrl == null) webUrl = lastWebUrl ?: lastAiSite(context) ?: SEARCH_HOME
+                SideSheetSlot.SETTINGS -> if (settingsNav == null) settingsNav = SidebarNav()
+            }
+        })
     }
+    DisposableEffect(sidePanel) {
+        SidePanel.host = sidePanel
+        onDispose { if (SidePanel.host === sidePanel) SidePanel.host = null }
+    }
+    LaunchedEffect(showPages, settingsNav != null, showLayers, AgentChat.open, webUrl != null && !webPopup) { sidePanel.settle() }
     var pageLayout by remember { mutableStateOf(penStore.pageLayoutOf(note.id)) }
     var pageTone by remember { mutableIntStateOf(penStore.pageTone) }
     var edits by remember { mutableIntStateOf(0) }
@@ -971,6 +988,7 @@ internal fun NoteScreen(
     // the chat goes to that one.
     LaunchedEffect(webUrl) {
         val url = webUrl ?: return@LaunchedEffect
+        lastWebUrl = url
         if (isAiAddress(url, aiSites())) rememberAiSite(context, url)
     }
     // A capture headed straight for the chat in the web panel, not the capture dialog.
@@ -2434,8 +2452,8 @@ internal fun NoteScreen(
                 nav = nav,
                 onNav = { settingsNav = it },
                 onClose = { settingsNav = null },
-                widthDp = settingsWidth,
-                onWidthChange = { settingsWidth = it; penStore.settingsSidebarWidth = it },
+                widthDp = SidePanel.width(penStore),
+                onWidthChange = { SidePanel.keepWidth(penStore, it) },
                 quickActions = listOf(
                     GlassToolbarAction(if (docked) "Undock bar" else "Dock bar",
                         if (docked) AppIcons.undock else AppIcons.dock, selected = docked, id = Fn.DOCK) {
@@ -2450,10 +2468,8 @@ internal fun NoteScreen(
                         if (ScreenRotation.follows) AppIcons.rotate else Reicons.Lock,
                         selected = !ScreenRotation.follows, id = Fn.SCREEN) { ScreenRotation.toggle(context) },
                     GlassToolbarAction("Zoom · ${(zoom * 100).roundToInt()}%", AppIcons.zoom, id = Fn.ZOOM) { zoomMenu = true },
-                    GlassToolbarAction("Pages & search", AppIcons.search, selected = showPages) { showPages = !showPages },
                     // The calculator, the clock, the calendar and the to-do list, one panel.
                     GlassToolbarAction("Tools", AppIcons.tools) { Planner.show(Planner.lastPanel) },
-                    GlassToolbarAction("Ask an agent", AppIcons.ai) { AgentChat.show(context) },
                     GlassToolbarAction("Terminal", AppIcons.terminal) { TerminalSession.show() },
                     GlassToolbarAction("Split notes", AppIcons.split, selected = split != null) {
                         settingsNav = null
@@ -3730,8 +3746,8 @@ internal fun NoteScreen(
                 onSendPages = { indices, move -> if (sidePane == 0) sendingPages = indices to move },
                 pageThumbnail = { index, widthPx, onReady -> sideCanvas?.requestPageThumbnail(index, widthPx, renderPdf = true, onReady) },
                 stalePageThumbnail = { index -> sideCanvas?.stalePageThumbnail(index) },
-                widthDp = pageSidebarWidth,
-                onWidthChange = { pageSidebarWidth = it; penStore.pageSidebarWidth = it },
+                widthDp = SidePanel.width(penStore),
+                onWidthChange = { SidePanel.keepWidth(penStore, it) },
                 onClose = { showPages = false },
                 columns = pageGridColumns,
                 onColumns = { pageGridColumns = it; penStore.pageGridColumns = it },
@@ -3953,6 +3969,14 @@ internal fun NoteScreen(
                 // to give the browser more room, or less - a pill on the panel's
                 // own edge that goes solid while it is held.
                 var draggingHandle by remember { mutableStateOf(false) }
+                // The width every tab of the side panel shares; [webRoom] is the window's, in dp, from the last measure.
+                val webRoom = remember { floatArrayOf(Float.POSITIVE_INFINITY) }
+                val sharedWidth = SidePanel.width(penStore)
+                fun webWidth() = webPanelWidth(sharedWidth, webRoom[0]).dp
+                fun keepWebWidth(wanted: Dp) {
+                    // Filling a small window, it has no width of its own to keep.
+                    if (webRoom[0] >= SETTINGS_SIDEBAR_FULL_BELOW_DP) SidePanel.keepWidth(penStore, webPanelWidth(wanted.value, webRoom[0]))
+                }
                 // Laid over the note by its own corner: what shows past the
                 // round corners on the note's side is the note, not a band of
                 // desk beside it. The desk stays only behind the window side.
@@ -3963,7 +3987,8 @@ internal fun NoteScreen(
                         .fillMaxHeight()
                         .layout { measurable, constraints ->
                             val shift = overlap.roundToPx()
-                            val full = webWidth.roundToPx()
+                            webRoom[0] = constraints.maxWidth.toDp().value
+                            val full = webWidth().roundToPx()
                             val placeable = measurable.measure(constraints.copy(minWidth = full, maxWidth = full))
                             layout((full - shift).coerceAtLeast(0), placeable.height) { placeable.place(-shift, 0) }
                         }
@@ -3978,13 +4003,13 @@ internal fun NoteScreen(
                             .align(Alignment.CenterStart)
                             .height(120.dp)
                             .width(24.dp)
-                            .pointerInput(webWidth) {
+                            .pointerInput(sharedWidth) {
                                 fun letGo() {
                                     // Pulled well past its narrowest, the panel is put away.
-                                    if (webReach.value?.let { pulledToClose((WEB_PANEL_MIN - it).value) } == true) {
+                                    if (webReach.value?.let { pulledToClose(SETTINGS_SIDEBAR_MIN_DP - it.value) } == true) {
                                         webUrl = null
                                         webPopup = false
-                                    } else draftWebWidth.value?.let { webWidth = it.coerceIn(WEB_PANEL_MIN, WEB_PANEL_MAX) }
+                                    } else draftWebWidth.value?.let { keepWebWidth(it) }
                                     draftWebWidth.value = null
                                     webReach.value = null
                                     draggingHandle = false
@@ -3992,14 +4017,14 @@ internal fun NoteScreen(
                                 detectHorizontalDragGestures(
                                     onDragStart = {
                                         draggingHandle = true
-                                        draftWebWidth.value = webWidth
-                                        webReach.value = webWidth
+                                        draftWebWidth.value = webWidth()
+                                        webReach.value = webWidth()
                                     },
                                     onDragEnd = { letGo() },
                                     onDragCancel = { letGo() },
                                 ) { change, drag ->
                                     change.consume()
-                                    val reach = (webReach.value ?: webWidth) - drag.toDp()
+                                    val reach = (webReach.value ?: webWidth()) - drag.toDp()
                                     webReach.value = reach
                                     // The outline follows the finger below the narrowest, to show where it would close.
                                     draftWebWidth.value = reach.coerceIn(0.dp, WEB_PANEL_MAX)
@@ -4009,10 +4034,10 @@ internal fun NoteScreen(
                                 contentDescription = "Resize the web panel"
                                 customActions = listOf(
                                     CustomAccessibilityAction("Make wider") {
-                                        webWidth = (webWidth + 60.dp).coerceIn(WEB_PANEL_MIN, WEB_PANEL_MAX); true
+                                        keepWebWidth(webWidth() + 60.dp); true
                                     },
                                     CustomAccessibilityAction("Make narrower") {
-                                        webWidth = (webWidth - 60.dp).coerceIn(WEB_PANEL_MIN, WEB_PANEL_MAX); true
+                                        keepWebWidth(webWidth() - 60.dp); true
                                     },
                                 )
                             },
@@ -4033,7 +4058,7 @@ internal fun NoteScreen(
     // never invalidates the Row holding InkCanvasView and the live WebView.
     Spacer(Modifier.fillMaxSize().drawBehind {
         draftWebWidth.value?.let { draft ->
-            val pulledShut = webReach.value?.let { pulledToClose((WEB_PANEL_MIN - it).value) } == true
+            val pulledShut = webReach.value?.let { pulledToClose(SETTINGS_SIDEBAR_MIN_DP - it.value) } == true
             val left = size.width - draft.toPx()
             drawRect(
                 // Red once letting go would put the panel away.

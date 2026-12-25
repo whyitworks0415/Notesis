@@ -161,7 +161,7 @@ fun Modifier.liquidGlass(
     drawBorder: Boolean = true,
     useGlassStyle: Boolean = true,
     surfaceOpacity: Float? = null,
-    /** A pane with text on it rather than a bar or a button; the other recipes in [LiquidStyle] tell them apart. */
+    /** A pane with text on it rather than a bar or a button; the glass tells them apart. */
     panel: Boolean = false,
 ): Modifier {
     val skin = LocalSkin.current
@@ -174,7 +174,7 @@ fun Modifier.liquidGlass(
         // A popup pouring out of its button brings a corner that changes as
         // it grows (see PopupReveal.kt); that one is kept as it is.
         val growing = (shape as? androidx.compose.foundation.shape.CornerBasedShape)?.topStart is LiveCornerSize
-        val liquidShape = if (circle || square || growing) shape else RoundedCornerShape(settings.glassCorner.dp)
+        val liquidShape = if (circle || square || growing) shape else RoundedCornerShape(settings.ios.corner.dp)
         // No lens over a resting surface. The lens is a shader over the
         // element's whole drawing, so it ran every icon, line of text and
         // control on a panel through refraction and resampling, and they came
@@ -215,8 +215,8 @@ fun Modifier.liquidGlass(
 
     val shadows = settings.shadows
     if (enabled && amount > 0.001f && effectsAllowed && backdrop != null &&
-        skin == Skin.LIQUID_GLASS && settings.liquidStyle != LiquidStyle.NOTESIS) {
-        return styledLiquidGlass(settings.liquidStyle, settings, glassShape, backdrop, panel, dark,
+        skin == Skin.LIQUID_GLASS) {
+        return styledLiquidGlass(settings, glassShape, backdrop, panel, dark,
             shadows = shadows && shadowElevation > 0.dp, rim = drawBorder, amount = amount)
     }
     if (enabled && amount > 0.001f && effectsAllowed && backdrop != null) {
@@ -263,7 +263,9 @@ fun Modifier.liquidGlass(
                         Brush.verticalGradient(
                             if (settings.refractionDirection == RefractionDirection.RAISED) {
                                 listOf(
-                                    Color.White.copy(alpha = (0.13f * amount * shine).coerceAtMost(0.5f)),
+                                    // A third of it in the dark, where light words sit in it.
+                                    Color.White.copy(alpha = if (dark) (0.043f * amount * shine).coerceAtMost(0.08f)
+                                        else (0.13f * amount * shine).coerceAtMost(0.5f)),
                                     Color.Transparent,
                                     Color.Black.copy(alpha = 0.035f * amount),
                                 )
@@ -439,7 +441,7 @@ internal fun Modifier.glassHairline(shape: Shape, dark: Boolean): Modifier = dra
 }
 
 /**
- * Liquid glass's own material, the one the toolbar, its tool strip, its
+ * iOS's own material, the one the toolbar, its tool strip, its
  * button and the popups opened from it are all made of: the page behind,
  * blurred and bent at the edge by the lens, under a thin coat of the surface
  * colour. The coat is the toolbar opacity the person set; a [panel] carries
@@ -453,14 +455,19 @@ internal fun Modifier.liquidGlassPane(shape: Shape, panel: Boolean = false, shad
     val opacity = look.liquidGlassToolbarOpacity.coerceIn(0f, 1f).let {
         if (panel) maxOf(it, LIQUID_PANEL_MIN_OPACITY) else it
     }
+    val scheme = MaterialTheme.colorScheme
+    val coat = scheme.surface.copy(alpha = opacity)
+    val body = if (scheme.surface.luminance() < 0.5f) {
+        remember(coat, scheme.onSurfaceVariant) { darkGlassBody(coat, scheme.surface, scheme.onSurfaceVariant) }
+    } else coat
     return liquidGlass(
         shape = shape,
         settings = look,
-        surfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = opacity),
+        surfaceColor = body,
         // A zero elevation adds no shadow layer at all.
         shadowElevation = if (shadow) liquidPaneElevation(panel) else 0.dp,
         useGlassStyle = false,
-        surfaceOpacity = opacity,
+        surfaceOpacity = body.alpha,
         panel = panel,
     )
 }

@@ -15,7 +15,7 @@ internal class LiquidGlassMotion(
      * slides across as the flat pill it rests as, and nothing grows or stretches.
      */
     private val lifts: Boolean = true,
-    /** A recipe's own springs for the travel and the lift; null keeps these. */
+    /** The iOS look's springs for the travel and the lift; null keeps these. */
     private val profile: SlideProfile? = null,
 ) {
     private class Spring(var x: Double = 0.0, var velocity: Double = 0.0) {

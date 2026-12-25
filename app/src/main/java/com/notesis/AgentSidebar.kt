@@ -48,7 +48,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -203,11 +202,11 @@ private fun AgentSidebar(appear: () -> Float) {
         }
     }
 
-    val prefs = remember { context.getSharedPreferences("agent-chat", android.content.Context.MODE_PRIVATE) }
-    var width by remember { mutableFloatStateOf(prefs.getFloat("width", 420f)) }
+    val store = remember { PenStore(context) }
     SettingsSidebarFrame(
         title = "Ask an agent", canGoBack = false, onBack = {}, onClose = { chat.open = false },
-        widthDp = width, onWidthChange = { width = it; prefs.edit().putFloat("width", it).apply() }, appear = appear,
+        widthDp = SidePanel.width(store), onWidthChange = { SidePanel.keepWidth(store, it) }, appear = appear,
+        slot = SideSheetSlot.AGENT,
         closeLabel = "Close the agent panel", resizeLabel = "Resize the agent panel",
         actions = {
             if (termux) IconButton(onClick = { openTermux(context, TermuxWindow.BESIDE) }) {

@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.dp
  * while it records or listens, with rings going out from it as it does -
  * wider with a louder [level] (0 to 1), where the recogniser reports one.
  * Material and Glassmorphism change between the two at once and show one
- * still ring; only Liquid glass moves.
+ * still ring; only iOS moves.
  */
 @Composable
 internal fun VoiceRecordButton(

@@ -7,6 +7,7 @@ import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -209,7 +210,10 @@ internal fun Modifier.liquidGlassLens(enabled: Boolean, active: () -> Boolean = 
     }
 }
 
-/** MornyeGlassSurface + MornyeGlassRim from SpotiFLAC, with its tint/blur rules. */
+/**
+ * The iOS look's glass where the lens may run; a solid pane of the same
+ * outline, with its shadow and a fine edge, where it may not.
+ */
 @Composable
 internal fun Modifier.liquidGlassSurface(
     paneShape: Shape,
@@ -219,109 +223,19 @@ internal fun Modifier.liquidGlassSurface(
     rim: Boolean = true,
     fullResolution: Boolean = false,
 ): Modifier {
-    // Mornye's continuous corners whether or not the lens can run, so its
+    // Continuous corners whether or not the lens can run, so the
     // panes keep one outline when the effects are off.
-    val shape = if (settings.smoothCorners && LocalSkin.current == Skin.LIQUID_GLASS) mornyeSquircle(paneShape) else paneShape
+    val shape = if (settings.smoothCorners && LocalSkin.current == Skin.LIQUID_GLASS) continuousCorners(paneShape) else paneShape
     val scheme = MaterialTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.5f
     val backdrop = LocalLiquidGlassBackdrop.current
-    val clarity = settings.liquidGlassClarity.coerceIn(0f, 1f)
     val lensAllowed = rememberLiquidGlassEffectsAllowed() && !settings.highContrast && backdrop != null
-    // Another recipe draws the whole pane its own way, rim and shadow included.
-    if (lensAllowed && settings.liquidStyle != LiquidStyle.NOTESIS) {
-        return styledLiquidGlass(settings.liquidStyle, settings, shape, backdrop!!, panel = !navigation, dark = dark,
+    if (lensAllowed) {
+        return styledLiquidGlass(settings, shape, backdrop!!, panel = !navigation, dark = dark,
             shadows = settings.shadows && elevation > 0.dp, rim = rim, fullResolution = fullResolution)
     }
-    val useBlur = lensAllowed && clarity > 0
-    val sigma = when {
-        clarity <= 0.25f -> 4f
-        clarity <= 0.50f -> 8f
-        clarity <= 0.75f -> 12f
-        else -> 18f
-    } * (settings.blur / 20f)
-    val baseOpacity = if (navigation) { if (dark) 0.44f else 0.54f } else { if (dark) 0.60f else 0.70f }
-    // Clearer than the first three quarters, the body itself thins too - down
-    // to under half at full clarity - so the page shows through as it does
-    // through real glass, not just through a lighter wash over a solid one.
-    val thinning = if (useBlur) 1f - ((clarity - 0.75f) / 0.25f).coerceIn(0f, 1f) * 0.55f else 1f
-    val baseTint = scheme.surfaceContainerHigh.copy(alpha = baseOpacity * thinning * if (dark) 0.82f else 0.88f)
-    val tint = if (useBlur) scheme.surfaceContainerHigh.copy(alpha = 1 - clarity).compositeOver(baseTint)
-        else scheme.surfaceContainerHigh
-    val dimFilter = remember {
-        ColorMatrixColorFilter(floatArrayOf(
-            0.92559f, -0.25032f, -0.02527f, 0f, 0f,
-            -0.07441f, 0.74968f, -0.02527f, 0f, 0f,
-            -0.07441f, -0.25032f, 0.97473f, 0f, 0f,
-            0f, 0f, 0f, 1f, 0f,
-        ))
-    }
-    // The rim and sheen, measured against the edge as it was first drawn.
-    val reflectionLevel = settings.reflection.coerceIn(0f, 1f)
-    val shine = reflectionLevel / SkinSettings.LEGACY_REFLECTION
     // Round the glass, never under it (see [glassShadow]), and only where shadows are on.
-    var result = if (useBlur) this.trackGlassChromeBounds() else this
-    if (settings.shadows) result = result.glassShadow(shape, elevation, dark)
-    result = if (useBlur) result.drawBackdrop(backdrop!!, shape = { shape }, effects = {
-        blur(labBlurDp(sigma, LabPerformance.efficientNow) * density)
-        if (dark) colorFilter(dimFilter)
-    }, highlight = null, shadow = null, onDrawSurface = { drawRect(tint) })
-    else result.background(tint, shape)
-    if (rim) result = result.drawWithCache {
-        val contactInset = 0.25f * density
-        val contactStroke = Stroke(0.5f * density)
-        val contactOutline = if (size.width > contactInset * 2 && size.height > contactInset * 2) {
-            shape.createOutline(Size(size.width - contactInset * 2, size.height - contactInset * 2), layoutDirection, this)
-        } else null
-        val contactBrush = androidx.compose.ui.graphics.SolidColor(Color.Black.copy(alpha = if (useBlur) 0.10f else 0.22f))
-        val litInset = 0.8f * density
-        val litStroke = Stroke((0.6f + 0.6f * reflectionLevel) * density)
-        val litOutline = if (useBlur && shine > 0f && size.width > litInset * 2 && size.height > litInset * 2) {
-            shape.createOutline(Size(size.width - litInset * 2, size.height - litInset * 2), layoutDirection, this)
-        } else null
-        val litBrush = if (litOutline != null) glassRimBrush((0.40f * shine).coerceIn(0f, 1f), dark = dark) else null
-        val sheenOutline = if (useBlur && shine > 0f && reflectionLevel > LEGACY_SHEEN_FROM) {
-            shape.createOutline(size, layoutDirection, this)
-        } else null
-        val sheenBrush = if (sheenOutline != null) {
-            val whiteTop = Color.White.copy(alpha = (0.05f * shine).coerceAtMost(0.7f))
-            Brush.verticalGradient(0f to whiteTop, 0.35f to Color.Transparent, 1f to Color.Transparent)
-        } else null
-        onDrawWithContent {
-            drawContent()
-            if (contactOutline != null) {
-                withTransform({ translate(contactInset, contactInset) }) {
-                    when (contactOutline) {
-                        is Outline.Generic -> drawPath(contactOutline.path, contactBrush, style = contactStroke)
-                        is Outline.Rounded -> drawRoundRect(contactBrush,
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(contactOutline.roundRect.topLeftCornerRadius.x),
-                            style = contactStroke)
-                        is Outline.Rectangle -> drawRect(contactBrush, style = contactStroke)
-                    }
-                }
-            }
-            if (litOutline != null && litBrush != null) {
-                withTransform({ translate(litInset, litInset) }) {
-                    when (litOutline) {
-                        is Outline.Generic -> drawPath(litOutline.path, litBrush, style = litStroke)
-                        is Outline.Rounded -> drawRoundRect(litBrush,
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(litOutline.roundRect.topLeftCornerRadius.x),
-                            style = litStroke)
-                        is Outline.Rectangle -> drawRect(litBrush, style = litStroke)
-                    }
-                }
-            }
-            if (sheenOutline != null && sheenBrush != null) {
-                when (sheenOutline) {
-                    is Outline.Generic -> drawPath(sheenOutline.path, sheenBrush)
-                    is Outline.Rounded -> drawRoundRect(sheenBrush,
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(sheenOutline.roundRect.topLeftCornerRadius.x))
-                    is Outline.Rectangle -> drawRect(sheenBrush)
-                }
-            }
-        }
-    }
-    return result
+    val pane = (if (settings.shadows) glassShadow(shape, elevation, dark) else this)
+        .background(scheme.surfaceContainerHigh, shape)
+    return if (rim) pane.border(0.5.dp, Color.Black.copy(alpha = 0.22f), shape) else pane
 }
-
-/** Past the edge it was first drawn with, the glass also takes a sheen across its top. */
-private const val LEGACY_SHEEN_FROM = 0.4f

@@ -9,19 +9,18 @@ import androidx.compose.runtime.setValue
  *
  * All three share one toolbar, one set of shapes and one layout; what differs
  * is the material. Material is solid, Glassmorphism is frosted glass, and
- * Liquid glass is a refractive lens, drawn by one of its recipes - its own,
- * iOS's or Mornye's (see [LiquidStyle]). Every one of them moves: popups grow
+ * iOS is a refractive lens (see [IosGlass]). Every one of them moves: popups grow
  * out of their button, buttons answer a press, and selection follows the hand.
  *
- * Saved by [name], so a constant is never renamed: Liquid glass is still
- * LIQUID_GLASS on disk, from when it was called the glass bar.
+ * Saved by [name], so a constant is never renamed: iOS is still LIQUID_GLASS
+ * on disk, from when it was one of three recipes of that name.
  */
 enum class Skin(val label: String, val blurb: String) {
     MATERIAL("Material", "Layered tonal surfaces, crisp typography and responsive Material controls."),
     GLASSMORPHISM("Glassmorphism", "Frosted glass. Blurs what is behind it, evenly translucent."),
     LIQUID_GLASS(
-        "Liquid glass",
-        "A lens that bends the page. The selection glides after your fingertip.",
+        "iOS",
+        "Clear glass that bends the page at its edge, with menus that pour out of their button.",
     ),
     PAPER(
         "Paper",
@@ -38,7 +37,7 @@ enum class Skin(val label: String, val blurb: String) {
          * The skin saved as [name], from preferences or a settings backup.
          * Liquid glass was saved as "SPOTIGLASS" before its code took the
          * name it is shown by, and an older lens skin as "LIQUID_GLASS",
-         * which is this one's name now; both come back as Liquid glass.
+         * which is this one's name now; both come back as iOS.
          * Anything else unknown is Material.
          */
         fun fromName(name: String?): Skin = when (name) {

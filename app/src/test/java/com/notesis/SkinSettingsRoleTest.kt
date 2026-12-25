@@ -39,7 +39,7 @@ class SkinSettingsRoleTest {
         // The popup's own blur reaches the look it is drawn with, in every style.
         val popup = base.withRole(ChromeRole.POPUP, blurOverride = 12f).forRole(ChromeRole.POPUP)
         assertEquals(12f, popup.blur, 0.01f)
-        val ios = base.copy(liquidStyle = LiquidStyle.IOS).withRole(ChromeRole.POPUP, blurOverride = 5f).forRole(ChromeRole.POPUP)
+        val ios = base.withRole(ChromeRole.POPUP, blurOverride = 5f).forRole(ChromeRole.POPUP)
         assertEquals(5f, ios.ios.blur, 0.01f)
     }
 

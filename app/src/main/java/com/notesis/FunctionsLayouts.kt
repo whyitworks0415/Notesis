@@ -1,5 +1,9 @@
 package com.notesis
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -77,6 +81,18 @@ internal fun FunctionsCandidate(
                 GroupLabel(title)
                 GlassMenuGrid(actions, columns = if (actions.size >= 4) 4 else 3, onAction = ::act)
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            BarFoot(sizeLevel, onSizeLevel, onClose, foot, iconsOnly = true, onAction = ::act)
+        }
+        // The four used most as tiles, the rest by what they do, small: size says how often.
+        DesignVariant.FRESH -> {
+            val big = FUNCTION_BIG_FOUR.mapNotNull { byId[it] }
+            ActionGrid(big, columns = 2, gap = Ui.Space.s) { action, slot -> FreshTile(action, slot) { act(action) } }
+            groups.map { (title, actions) -> title to actions.filter { it !in big } }.filter { it.second.isNotEmpty() }
+                .forEach { (title, actions) ->
+                    GroupLabel(title)
+                    Column { actions.forEach { FnRow(it) { act(it) } } }
+                }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             BarFoot(sizeLevel, onSizeLevel, onClose, foot, iconsOnly = true, onAction = ::act)
         }
@@ -174,14 +190,16 @@ private fun GroupLabel(title: String) {
 private fun FnRow(action: GlassToolbarAction, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val tint = if (action.enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.38f)
+    val contact = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(Ui.Shape.chip)
-            .clickable(enabled = action.enabled, role = Role.Button, onClick = onClick)
+        Modifier.fillMaxWidth().heightIn(min = 46.dp).contactMotion(contact, action.enabled).clip(Ui.Shape.chip)
+            .clickable(contact, LocalIndication.current, enabled = action.enabled, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { if (action.selected) selected = true }
             .padding(horizontal = Ui.Space.s),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AppIcon(action.icon, null, Modifier.size(Ui.Icon.small), tint = if (action.selected) scheme.primary else tint)
+        AppIcon(action.icon, null, Modifier.size(Ui.Icon.small).contactMotion(contact, action.enabled, reach = ContactMotion.ICON),
+            tint = if (action.selected) scheme.primary else tint)
         Spacer(Modifier.width(Ui.Space.m))
         Column(Modifier.weight(1f)) {
             Text(action.label, style = MaterialTheme.typography.bodyMedium, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -192,15 +210,45 @@ private fun FnRow(action: GlassToolbarAction, onClick: () -> Unit) {
     }
 }
 
+/**
+ * One of the new menu's four tiles: its icon on a round spot at the start, its
+ * name beside it. The spot fills with the accent while the function is on,
+ * and stands up by itself under the pen.
+ */
+@Composable
+private fun FreshTile(action: GlassToolbarAction, modifier: Modifier, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val contact = remember { MutableInteractionSource() }
+    val ink = if (action.enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.38f)
+    Row(
+        modifier.heightIn(min = 60.dp).contactMotion(contact, action.enabled)
+            .clip(RoundedCornerShape(nestedCorner(Ui.Corner.card))).background(scheme.onSurface.copy(alpha = 0.06f))
+            .clickable(contact, LocalIndication.current, enabled = action.enabled, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) { if (action.selected) selected = true }
+            .padding(Ui.Space.s),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Ui.Space.s),
+    ) {
+        Box(Modifier.size(36.dp).contactMotion(contact, action.enabled, reach = ContactMotion.ICON)
+            .clip(CircleShape).background(if (action.selected) scheme.primary else scheme.onSurface.copy(alpha = 0.08f)),
+            contentAlignment = Alignment.Center) {
+            AppIcon(action.icon, null, Modifier.size(Ui.Icon.small), tint = if (action.selected) scheme.onPrimary else ink)
+        }
+        Text(action.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = ink,
+            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    }
+}
+
 /** One of candidate B's four big tiles; the first is drawn in ink, the rest on paper. */
 @Composable
 private fun BigTile(action: GlassToolbarAction, modifier: Modifier, first: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val fill = if (first) scheme.onSurface else scheme.surfaceContainerHigh
     val ink = if (first) scheme.surface else scheme.onSurface
+    val contact = remember { MutableInteractionSource() }
     Column(
-        modifier.height(84.dp).clip(Ui.Shape.control).background(fill)
-            .clickable(enabled = action.enabled, role = Role.Button, onClick = onClick)
+        modifier.height(84.dp).contactMotion(contact, action.enabled).clip(Ui.Shape.control).background(fill)
+            .clickable(contact, LocalIndication.current, enabled = action.enabled, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { if (action.selected) selected = true }
             .padding(Ui.Space.m),
         verticalArrangement = Arrangement.SpaceBetween,

@@ -106,7 +106,7 @@ import kotlinx.coroutines.launch
  * the note. The note itself never changes - paper is paper.
  *
  * Material is the one look: layered tonal surfaces, solid. The two glass
- * looks (Glassmorphism and Liquid glass) are kept outside the build in
+ * looks (Glassmorphism and iOS) are kept outside the build in
  * archive/glass-skins, to be put back when the owner asks. A copy that had
  * one chosen still has its name and its settings saved, untouched.
  */
@@ -144,18 +144,15 @@ fun ProvideSkin(settings: SkinSettings, content: @Composable () -> Unit) = Provi
 fun ProvideSkin(
     skin: Skin,
     settings: SkinSettings,
-    onLiquidStyle: ((LiquidStyle) -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     // Whether the chrome may move is watched once here and shared by every control.
     val motionAllowed = LocalMotionAllowed.current ?: rememberSystemMotionAllowed()
-    // The same for whether the glass may bend and blur: shared by every Liquid glass control.
+    // The same for whether the glass may bend and blur: shared by every iOS control.
     val effectsAllowed = LocalLiquidGlassEffectsAllowed.current ?: rememberSystemLiquidGlassEffectsAllowed()
     CompositionLocalProvider(
         LocalSkin provides skin,
         LocalSkinSettings provides settings,
-        // Without this the pickers' choice of Liquid glass recipe (iOS, Mornye) went nowhere.
-        LocalLiquidStyleChange provides (onLiquidStyle ?: LocalLiquidStyleChange.current),
         // MaterialTheme alone does not provide this local. Text/icons in a
         // plain Box otherwise inherit the default black even in dark mode.
         LocalContentColor provides MaterialTheme.colorScheme.onSurface,
@@ -192,7 +189,7 @@ private object FocusOnlyIndication : IndicationNodeFactory {
 internal fun chromeCorner(): Dp =
     LocalSkinSettings.current.let {
         when (LocalSkin.current) {
-            Skin.LIQUID_GLASS -> it.glassCorner
+            Skin.LIQUID_GLASS -> it.ios.corner
             // The sheet looks keep their own corners whatever the slider says: it is part of what each one is.
             else -> LocalSkin.current.sheet?.let { look -> minOf(it.corner, look.corner) } ?: it.corner
         }
@@ -478,7 +475,7 @@ fun SkinSurface(
 /**
  * The chrome's material on an outline the caller chooses, for chrome built
  * from the toolbar's shapes rather than from [SkinSurface]'s rounded panel:
- * solid under Material, frosted under Glassmorphism, and under Liquid glass
+ * solid under Material, frosted under Glassmorphism, and under iOS
  * the refractive lens the bar itself is made of. A [panel] carries text and
  * sits a tone higher (or more solid) than a bar that only carries icons.
  */
@@ -532,7 +529,7 @@ internal fun Modifier.skinShadow(shape: Shape, panel: Boolean = false): Modifier
         Skin.GLASSMORPHISM -> shadow(skin.tokens().shadow, shape, clip = false)
         // Round the glass, never under it; see [glassShadow].
         Skin.LIQUID_GLASS -> glassShadow(LocalSkinSettings.current.let { look ->
-            if (look.smoothCorners) mornyeSquircle(lensSafeShape(shape))
+            if (look.smoothCorners) continuousCorners(lensSafeShape(shape))
             else lensSafeShape(shape)
         }, liquidGlassPaneShadow(panel),
             dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f)
@@ -572,7 +569,11 @@ private fun Modifier.frostedGlass(
     /** The look with this pane's kind's own blur and frost applied (see [SkinSettings.forRole]). */
     settings: SkinSettings = LocalSkinSettings.current,
 ): Modifier {
-    val body = fill ?: tokens.fill ?: MaterialTheme.colorScheme.surface.copy(alpha = tokens.fillAlpha)
+    val scheme = MaterialTheme.colorScheme
+    val chosen = fill ?: tokens.fill ?: scheme.surface.copy(alpha = tokens.fillAlpha)
+    val body = if (scheme.surface.luminance() < 0.5f) {
+        remember(chosen, scheme.surface, scheme.onSurfaceVariant) { darkGlassBody(chosen, scheme.surface, scheme.onSurfaceVariant) }
+    } else chosen
     return this
         .then(if (shadow && LocalSkinSettings.current.shadows) Modifier.shadow(tokens.shadow, shape, clip = false) else Modifier)
         .clip(shape)
@@ -773,7 +774,7 @@ fun SkinSlider(
         onValueChange(next)
     }
     val steps = sliderSteps(valueRange, step)
-    // Under Liquid glass, whichever recipe, the glass slider it had before
+    // Under the iOS look, the glass slider it had before
     // 0.91.0: a white handle at rest that turns to a lens while it is held.
     // It keeps the glass it was designed with, however the panels are tuned.
     if (LocalSkin.current.isRefractive && LocalSkinSettings.current.iosPartOn(LocalSkin.current) { it.controlGlass }) {
@@ -891,7 +892,7 @@ internal fun sliderValue(fraction: Float, range: ClosedFloatingPointRange<Float>
 @Composable
 fun SkinSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     val view = androidx.compose.ui.platform.LocalView.current
-    // The glass switch under Liquid glass, as the slider (see [SkinSlider]).
+    // The glass switch under iOS, as the slider (see [SkinSlider]).
     if (LocalSkin.current.isRefractive && LocalSkinSettings.current.iosPartOn(LocalSkin.current) { it.controlGlass }) {
         CompositionLocalProvider(LocalSkinSettings provides LocalSkinSettings.current.controlOptics()) {
             LiquidGlassSwitch(checked) { on -> Haptics.tick(view); onCheckedChange(on) }
@@ -1055,7 +1056,7 @@ fun skinColors(base: ColorScheme, look: SkinSettings, skin: Skin = Skin.MATERIAL
         skin.isRefractive -> REFRACTIVE_POPUP_ALPHA
         else -> POPUP_ALPHA
     }
-    val tint = if (look.themeMode == AppThemeMode.DARK && skin.isRefractive && look.liquidStyle == LiquidStyle.IOS) {
+    val tint = if (look.themeMode == AppThemeMode.DARK && skin.isRefractive) {
         Color.Transparent
     } else darkAwareTint(Color(look.tint), look.themeMode == AppThemeMode.DARK)
     fun glassy(container: Color): Color =

@@ -58,7 +58,7 @@ data class SkinSettings(
     val liquidGlassToolbarOpacity: Float = 0f,
     /** 누름/슬라이드에 따른 렌즈의 늘어남과 들림 강도입니다. */
     val liquidGlassResponse: Float = 1f,
-    /** The corner of every skin's chrome; the name is from when only Liquid glass had one. */
+    /** The corner of every skin's chrome; the name is from when only iOS had one. */
     val corner: Float = 32f,
     /**
      * How strongly the glass catches the light along its edge - the bright
@@ -74,15 +74,11 @@ data class SkinSettings(
     val highContrast: Boolean = false,
     /** Whether bars, panels, buttons and dialogs cast shadows at all. */
     val shadows: Boolean = true,
-    /** Whose recipe Liquid glass is drawn with; the sliders above are [LiquidStyle.NOTESIS]'s. */
-    val liquidStyle: LiquidStyle = LiquidStyle.NOTESIS,
-    /** [LiquidStyle.IOS]'s own settings. */
+    /** The iOS look's own settings. */
     val ios: IosGlass = IosGlass(),
-    /** [LiquidStyle.MORNYE]'s own settings. */
-    val mornye: MornyeGlass = MornyeGlass(),
     /**
-     * Material takes its colours from the wallpaper (Android 12 and up), as
-     * Mornye's Material does; off, from [accent]. A setting saved before
+     * Material takes its colours from the wallpaper (Android 12 and up);
+     * off, from [accent]. A setting saved before
      * there was a choice keeps the accent its owner picked.
      */
     val dynamicColor: Boolean = true,
@@ -147,9 +143,9 @@ data class SkinSettings(
         .put("opticsVersion", OPTICS_VERSION)
         .put("highContrast", highContrast)
         .put("shadows", shadows)
-        .put("liquidStyle", liquidStyle.name)
+        // Says the lens settings above are not the removed glass's own (see [fromJson]).
+        .put("liquidStyle", IOS_STYLE)
         .put("ios", ios.toJson())
-        .put("mornye", mornye.toJson())
         .put("dynamicColor", dynamicColor)
         .put("amoled", amoled)
         .put("toolbarClarity", toolbarClarity.toDouble())
@@ -191,10 +187,11 @@ data class SkinSettings(
         ChromeRole.BUTTON -> buttonBlur
     }
 
-    fun blurOf(role: ChromeRole): Float {
+    /** The blur [role] is drawn with: its own, or the look's, which for the iOS look is its glass's. */
+    fun blurOf(role: ChromeRole, iosLook: Boolean = false): Float {
         val ov = blurOverrideOf(role)
         if (ov >= 0f) return ov
-        return if (liquidStyle == LiquidStyle.IOS) ios.blur else blur
+        return if (iosLook) ios.blur else blur
     }
 
     /** [role]'s own frost in 0..1 (falls back to global frost when unset). */
@@ -205,10 +202,10 @@ data class SkinSettings(
         ChromeRole.BUTTON -> buttonFrost
     }
 
-    fun frostOf(role: ChromeRole): Float {
+    fun frostOf(role: ChromeRole, iosLook: Boolean = false): Float {
         val ov = frostOverrideOf(role)
         if (ov >= 0f) return ov
-        return if (liquidStyle == LiquidStyle.IOS) (ios.frost / IosGlass.FROST_RANGE.endInclusive).coerceIn(0f, 1f) else frost
+        return if (iosLook) (ios.frost / IosGlass.FROST_RANGE.endInclusive).coerceIn(0f, 1f) else frost
     }
 
     /** Whether [role] has a blur or frost of its own, rather than the look's. */
@@ -349,9 +346,7 @@ data class SkinSettings(
                     .toFloat().takeIf { it.isFinite() }?.coerceIn(REFLECTION_RANGE) ?: LEGACY_REFLECTION,
                 highContrast = json.optBoolean("highContrast", d.highContrast),
                 shadows = json.optBoolean("shadows", d.shadows),
-                liquidStyle = LiquidStyle.fromName(json.optString("liquidStyle", d.liquidStyle.name)),
                 ios = IosGlass.fromJson(json.optJSONObject("ios")),
-                mornye = MornyeGlass.fromJson(json.optJSONObject("mornye")),
                 // Saved before the switch: on only if the accent was never changed.
                 dynamicColor = json.optBoolean("dynamicColor", json.optInt("accent", d.accent).let { it == d.accent || it == OLD_DEFAULT_ACCENT }),
                 amoled = json.optBoolean("amoled", d.amoled),
@@ -378,6 +373,15 @@ data class SkinSettings(
                 sidebarFrost = json.optOverride("sidebarFrost", 0f..1f),
                 buttonFrost = json.optOverride("buttonFrost", 0f..1f),
             )
+            // Saved under one of the two glasses that are gone: how clear and how
+            // lively that one was set would still weaken iOS's lens, with no
+            // control left to put it right, so both start afresh.
+            val style = json.optString("liquidStyle", IOS_STYLE)
+            if (style != IOS_STYLE) return fromJson(
+                JSONObject(json.toString()).put("liquidStyle", IOS_STYLE)
+                    .put("spotiglassClarity", d.liquidGlassClarity.toDouble())
+                    .put("spotiglassToolbarOpacity", d.liquidGlassToolbarOpacity.toDouble())
+                    .put("spotiglassResponse", d.liquidGlassResponse.toDouble()).toString())
             // Saved before the glass took its present look: optics never moved
             // from the old defaults take the new ones; any the reader set are kept,
             // with the edge they were seen with.
@@ -394,6 +398,9 @@ data class SkinSettings(
             }
             return read
         }
+
+        /** What "liquidStyle" says since iOS became the only glass of its kind; it was one of three. */
+        private const val IOS_STYLE = "IOS"
 
         /** The look's version; 2 is the glass after the reference photo, 3 the deeper lens of Apple's. */
         const val OPTICS_VERSION = 3

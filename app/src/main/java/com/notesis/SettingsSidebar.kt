@@ -1,5 +1,6 @@
 package com.notesis
 
+import androidx.compose.foundation.LocalIndication
 import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -167,9 +168,8 @@ internal fun SettingsSidebarFrame(
     appear: () -> Float = { 1f },
     closeLabel: String = "Close settings",
     resizeLabel: String = "Resize settings panel",
-    /** The width kept for a wanted width on a screen this wide, both in dp; and the narrowest it keeps. */
-    widthRule: (requested: Float, screen: Float) -> Float = ::settingsSidebarWidth,
-    minDp: Float = SETTINGS_SIDEBAR_MIN_DP,
+    /** Which part of the side panel this is, for the tabs at its head; null for a panel of its own. */
+    slot: SideSheetSlot? = null,
     /** Buttons in the header, before Close. */
     actions: @Composable RowScope.() -> Unit = {},
     body: @Composable () -> Unit,
@@ -187,7 +187,7 @@ internal fun SettingsSidebarFrame(
         val springBack = remember { androidx.compose.animation.core.Animatable(0f) }
         val springScope = androidx.compose.runtime.rememberCoroutineScope()
         // The draft as the drag left it, stretched past its widest included.
-        val shown = if (full) screen else draft ?: (widthRule(widthDp, screen) + springBack.value)
+        val shown = if (full) screen else draft ?: (settingsSidebarWidth(widthDp, screen) + springBack.value)
         val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val latestShown by rememberUpdatedState(shown)
         val latestScreen by rememberUpdatedState(screen)
@@ -218,7 +218,7 @@ internal fun SettingsSidebarFrame(
                                     // width first, it grew for a moment on the way out.
                                     if (pulledToClose(past)) { latestClose(); return }
                                     val stretched = draft
-                                    val kept = stretched?.let { widthRule(it, latestScreen) }
+                                    val kept = stretched?.let { settingsSidebarWidth(it, latestScreen) }
                                     if (kept != null) latestCommit(kept)
                                     past = 0f
                                     draft = null
@@ -242,7 +242,7 @@ internal fun SettingsSidebarFrame(
                                     val grow = (if (rtl) dragAmount else -dragAmount) / density
                                     val wanted = (reach ?: latestShown) + grow
                                     reach = wanted
-                                    val held = widthRule(wanted, latestScreen)
+                                    val held = settingsSidebarWidth(wanted, latestScreen)
                                     val over = wanted - held
                                     // Past its widest it gives a little, stiffer the further it is
                                     // pulled, and comes back to its widest when let go.
@@ -250,7 +250,7 @@ internal fun SettingsSidebarFrame(
                                     draft = if (over > 0f) held + rubberBand(over, SIDEBAR_STRETCH_DP) else held
                                     if (over > 0f && !wasOver) Haptics.tick(hapticView)
                                     val wasClosing = pulledToClose(past)
-                                    past = (minDp - wanted).coerceAtLeast(0f)
+                                    past = (SETTINGS_SIDEBAR_MIN_DP - wanted).coerceAtLeast(0f)
                                     if (pulledToClose(past) != wasClosing) Haptics.snap(hapticView)
                                 }
                             }
@@ -258,10 +258,10 @@ internal fun SettingsSidebarFrame(
                                 contentDescription = resizeLabel
                                 customActions = listOf(
                                     CustomAccessibilityAction("Make wider") {
-                                        latestCommit(widthRule(latestShown + 60f, latestScreen)); true
+                                        latestCommit(settingsSidebarWidth(latestShown + 60f, latestScreen)); true
                                     },
                                     CustomAccessibilityAction("Make narrower") {
-                                        latestCommit(widthRule(latestShown - 60f, latestScreen)); true
+                                        latestCommit(settingsSidebarWidth(latestShown - 60f, latestScreen)); true
                                     },
                                 )
                             },
@@ -293,6 +293,7 @@ internal fun SettingsSidebarFrame(
                         .windowInsetsPadding(ChromeInsets.only(WindowInsetsSides.Vertical +
                             (if (full) WindowInsetsSides.Horizontal else WindowInsetsSides.End))),
                 ) {
+                    if (slot != null) SidePanelTabs(slot)
                     SidebarHeader(title, canGoBack, onBack, onClose, closeLabel, actions,
                         compact = shown < 360f * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f))
                     HorizontalDivider(color = scheme.outlineVariant)
@@ -368,7 +369,7 @@ private fun SidebarHeader(
  * Shows the sidebar for [nav] and slides it in from its edge, and when [nav]
  * goes back to null slides it out again before taking it away - [content] is
  * handed the last screen it was on, how far in it is, and whether it is on
- * its way out. Liquid glass and Glassmorphism move; Material shows it and
+ * its way out. iOS and Glassmorphism move; Material shows it and
  * removes it at once, as it does every popup.
  */
 @Composable
@@ -387,11 +388,13 @@ internal fun AnimatedSettingsSidebar(
     var present by remember { mutableStateOf(nav != null) }
     val open = nav != null
     LaunchedEffect(open, animate) {
+        // Another tab of the same panel: what it holds changes, the panel stays.
+        val inPlace = SidePanel.changesInPlace()
         if (open) {
             present = true
             // The first frame with the sidebar in it is the slow one; the slide
             // starts after it (see PopupGrowth.open), not on it.
-            if (animate) ChromeMotion.during {
+            if (animate && !inPlace) ChromeMotion.during {
                 if (progress.value == 0f) awaitFirstFrames()
                 progress.animateTo(1f, sidebarOpen(), initialVelocity = velocity[0]) { velocity[0] = this.velocity }
                 velocity[0] = 0f
@@ -401,7 +404,7 @@ internal fun AnimatedSettingsSidebar(
             }
         } else {
             if (progress.value == 0f && !progress.isRunning) { velocity[0] = 0f; present = false; return@LaunchedEffect }
-            if (animate) ChromeMotion.during { progress.animateTo(0f, sidebarClose(), initialVelocity = velocity[0]) { velocity[0] = this.velocity }; velocity[0] = 0f } else { velocity[0] = 0f; progress.snapTo(0f) }
+            if (animate && !inPlace) ChromeMotion.during { progress.animateTo(0f, sidebarClose(), initialVelocity = velocity[0]) { velocity[0] = this.velocity }; velocity[0] = 0f } else { velocity[0] = 0f; progress.snapTo(0f) }
             present = false
         }
     }
@@ -466,6 +469,7 @@ internal fun NoteSettingsSidebar(
         onWidthChange = onWidthChange,
         modifier = modifier,
         appear = appear,
+        slot = SideSheetSlot.SETTINGS,
     ) {
         // Candidate C puts every section down the side, one tap apart.
         val rail = DesignChoices.of(DesignArea.SETTINGS) == DesignVariant.C
@@ -559,9 +563,11 @@ private fun QuickActionGrid(actions: List<GlassToolbarAction>) {
             action.selected -> scheme.primary
             else -> scheme.onSurface
         }
+        val contact = remember { MutableInteractionSource() }
         Column(
             slot.heightIn(min = QUICK_ACTION_HEIGHT)
-                .clickable(enabled = action.enabled, role = Role.Button) { action.onClick() }
+                .contactMotion(contact, action.enabled)
+                .clickable(contact, LocalIndication.current, enabled = action.enabled, role = Role.Button) { action.onClick() }
                 .semantics(mergeDescendants = true) { if (action.selected) selected = true }
                 .padding(Ui.Space.xs),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -592,16 +598,18 @@ internal fun SettingsPage.icon(): ImageVector = when (this) {
 internal fun SettingsNavRow(page: SettingsPage, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     // One height and one gap for every row, no tile or border behind it.
+    val contact = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
             .height(SETTINGS_ROW_HEIGHT)
-            .clickable(role = Role.Button, onClick = onClick)
+            .contactMotion(contact)
+            .clickable(contact, LocalIndication.current, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { contentDescription = page.title }
             .padding(horizontal = Ui.Space.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AppIcon(page.icon(), null, Modifier.size(Ui.Icon.regular), tint = scheme.onSurface)
+        AppIcon(page.icon(), null, Modifier.size(Ui.Icon.regular).contactMotion(contact, reach = ContactMotion.ICON), tint = scheme.onSurface)
         Spacer(Modifier.width(Ui.Space.l))
         Text(page.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f))

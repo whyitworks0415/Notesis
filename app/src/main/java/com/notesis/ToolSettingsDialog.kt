@@ -1,5 +1,8 @@
 package com.notesis
 
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -377,6 +380,8 @@ internal fun PenDialog(
                         enter togetherWith exit
                     },
                     label = "pen extra row",
+                    // The line types are the same row for either pen that has them, so it stays put between those two.
+                    contentKey = { (row, kind) -> if (row == PenExtraRow.LINE_TYPE) row else row to kind },
                 ) { (row, kind) ->
                     when (row) {
                         PenExtraRow.LINE_TYPE -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -452,7 +457,7 @@ internal fun PenDialog(
             }
         }
         when (candidate) {
-            DesignVariant.CURRENT, DesignVariant.B -> EqualTabs(tabs.indexOf(tab).coerceAtLeast(0), animate,
+            DesignVariant.CURRENT, DesignVariant.FRESH, DesignVariant.B -> EqualTabs(tabs.indexOf(tab).coerceAtLeast(0), animate,
                 tabs.map { if (it == PenPanelTab.COLOR) colorTab else settingTab })
             // A: the stroke and how it draws first, the colour folded under it.
             DesignVariant.A -> {
@@ -1410,6 +1415,10 @@ private fun <T> MorphSegments(
             showIcons = false
         }
     }
+    val moves = rememberMotionAllowed()
+    // One progress for the whole row, from the names at 0 to the pictures at 1.
+    val face = androidx.compose.animation.core.animateFloatAsState(if (showIcons) 1f else 0f,
+        if (moves) MaterialMotion.selection() else androidx.compose.animation.core.snap(), label = "segment face")
     androidx.compose.foundation.layout.BoxWithConstraints(
         modifier
             .fillMaxWidth()
@@ -1443,37 +1452,55 @@ private fun <T> MorphSegments(
             options.forEach { option ->
                 val chosen = option == selected
                 val tint = if (chosen) scheme.primary else scheme.onSurface
+                val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                 Box(
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .contactMotion(press)
                         .clip(CircleShape)
                         .clickable(
-                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            interactionSource = press,
                             indication = null,
                             role = androidx.compose.ui.semantics.Role.Tab,
                         ) { onSelect(option) }
                         .segmentSemantics(label(option), chosen),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (icon == null) {
-                        SegmentLabel(label(option), tint)
-                    } else {
-                        androidx.compose.animation.AnimatedContent(
-                            targetState = showIcons,
-                            transitionSpec = {
-                                val enter = fadeIn(tween(160)) + androidx.compose.animation.scaleIn(tween(200), initialScale = 0.7f)
-                                val exit = fadeOut(tween(120)) + androidx.compose.animation.scaleOut(tween(160), targetScale = 1.15f)
-                                enter togetherWith exit
-                            },
-                            label = "segment face",
-                        ) { asIcon -> if (asIcon) icon(option, tint) else SegmentLabel(label(option), tint) }
-                    }
+                    // The name and the picture lie on one another, both about the
+                    // cell's middle, and both are drawn from the row's one progress:
+                    // a cell that took the size of what it showed pulled long names
+                    // one way and short ones the other, so two rows with the same
+                    // animation did not look to have it.
+                    Box(Modifier.graphicsLayer {
+                        val p = face.value
+                        alpha = 1f - segmentFade(p)
+                        scaleX = 1f - 0.12f * p
+                        scaleY = 1f - 0.12f * p
+                    }) { SegmentLabel(label(option), tint) }
+                    if (icon != null) Box(Modifier.drawWithContent {
+                        // Written from left to right, as the pen would.
+                        val p = face.value
+                        if (p > 0f) clipRect(right = size.width * p) { this@drawWithContent.drawContent() }
+                    }.contactMotion(press, reach = ContactMotion.ICON)) { icon(option, tint) }
                 }
             }
         }
     }
 }
+
+/** How far a segment's name has faded at [progress] towards its picture: gone by half way, so the two are never read at once. */
+internal fun segmentFade(progress: Float): Float = (progress * 2f).coerceIn(0f, 1f)
+
+/** The box every segment's picture is drawn in, and the thickness of a plain line in it: one size, so rows match. */
+private val GLYPH_WIDTH = 44.dp
+private val GLYPH_HEIGHT = 22.dp
+private val GLYPH_LINE = 2.dp
+private const val GLYPH_STEPS = 28
+
+/** The stroke every picture is drawn along: one slow wave, [t] from 0 at its start to 1. */
+private fun DrawScope.glyphPoint(t: Float): Offset = Offset(size.width * (0.08f + 0.84f * t),
+    size.height * (0.5f - 0.3f * kotlin.math.sin(t * 2f * kotlin.math.PI.toFloat())))
 
 @Composable
 private fun SegmentLabel(text: String, tint: Color) {
@@ -1491,10 +1518,9 @@ private fun Modifier.segmentSemantics(name: String, chosen: Boolean): Modifier =
 /** A picture of a pen or pencil kind, drawn as a short stroke the way that kind draws it. */
 @Composable
 private fun PenGlyph(tool: Tool, tint: Color) {
-    Canvas(Modifier.size(width = 44.dp, height = 22.dp)) {
-        val steps = 28
-        fun at(t: Float) = Offset(size.width * (0.08f + 0.84f * t),
-            size.height * (0.5f - 0.3f * kotlin.math.sin(t * 2f * kotlin.math.PI.toFloat())))
+    Canvas(Modifier.size(GLYPH_WIDTH, GLYPH_HEIGHT)) {
+        val steps = GLYPH_STEPS
+        fun at(t: Float) = glyphPoint(t)
         when (tool) {
             Tool.FOUNTAIN, Tool.SPEED_FOUNTAIN, Tool.CALLIGRAPHY -> {
                 val flat = if (tool == Tool.CALLIGRAPHY) 0.18f else 0.55f
@@ -1508,7 +1534,7 @@ private fun PenGlyph(tool: Tool, tint: Color) {
             }
             Tool.VANISHING_PEN -> for (i in 0 until steps) {
                 drawLine(tint.copy(alpha = tint.alpha * (1f - i / steps.toFloat() * 0.85f)), at(i / steps.toFloat()),
-                    at((i + 1) / steps.toFloat()), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                    at((i + 1) / steps.toFloat()), strokeWidth = GLYPH_LINE.toPx(), cap = StrokeCap.Round)
             }
             Tool.PENCIL -> for (i in 0..steps * 3) {
                 val p = at(i / (steps * 3f))
@@ -1526,24 +1552,26 @@ private fun PenGlyph(tool: Tool, tint: Color) {
                     Offset(p.x + ((i * 7) % 9 - 4) * 0.6f, p.y + ((i * 11) % 9 - 4) * 0.6f))
             }
             else -> for (i in 0 until steps) {
-                drawLine(tint, at(i / steps.toFloat()), at((i + 1) / steps.toFloat()), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(tint, at(i / steps.toFloat()), at((i + 1) / steps.toFloat()), strokeWidth = GLYPH_LINE.toPx(), cap = StrokeCap.Round)
             }
         }
     }
 }
 
-/** A line type drawn as the line itself: solid, dotted or dashed. */
+/** A line type drawn as the ballpoint would draw it: the same stroke as [PenGlyph]'s, solid, dotted or dashed. */
 @Composable
 private fun LineGlyph(pattern: Int, tint: Color) {
-    Canvas(Modifier.size(width = 40.dp, height = 16.dp)) {
-        val w = 2.5.dp.toPx()
+    Canvas(Modifier.size(GLYPH_WIDTH, GLYPH_HEIGHT)) {
+        val w = GLYPH_LINE.toPx()
         val effect = when (pattern) {
             1 -> PathEffect.dashPathEffect(floatArrayOf(0.1f, w * 2.2f))
             2 -> PathEffect.dashPathEffect(floatArrayOf(w * 3f, w * 2f))
             else -> null
         }
-        drawLine(tint, Offset(w, size.height / 2f), Offset(size.width - w, size.height / 2f),
-            strokeWidth = w, cap = StrokeCap.Round, pathEffect = effect)
+        val path = androidx.compose.ui.graphics.Path()
+        for (i in 0..GLYPH_STEPS) glyphPoint(i / GLYPH_STEPS.toFloat()).let { if (i == 0) path.moveTo(it.x, it.y) else path.lineTo(it.x, it.y) }
+        drawPath(path, tint, style = androidx.compose.ui.graphics.drawscope.Stroke(w, cap = StrokeCap.Round,
+            join = androidx.compose.ui.graphics.StrokeJoin.Round, pathEffect = effect))
     }
 }
 

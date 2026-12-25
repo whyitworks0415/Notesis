@@ -1,5 +1,8 @@
 package com.notesis
 
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -54,7 +57,7 @@ internal fun SettingsRootCandidate(
         .plus("More" to sections.filter { page -> SETTINGS_GROUPS.none { page in it.second } })
         .filter { it.second.isNotEmpty() }
     when (variant) {
-        DesignVariant.A, DesignVariant.C, DesignVariant.CURRENT -> {
+        DesignVariant.A, DesignVariant.C, DesignVariant.CURRENT, DesignVariant.FRESH -> {
             QuickSwitches(quick)
             groups.forEach { (title, pages) ->
                 SettingsSectionHeader(title)
@@ -111,10 +114,11 @@ internal fun SettingsRail(sections: List<SettingsPage>, current: SettingsPage, o
     ) {
         (listOf(SettingsPage.ROOT) + sections).forEach { page ->
             val on = page == current
+            val contact = remember { MutableInteractionSource() }
             Box(
-                Modifier.size(Ui.Size.touchCompact).clip(Ui.Shape.control)
+                Modifier.size(Ui.Size.touchCompact).contactMotion(contact).clip(Ui.Shape.control)
                     .background(if (on) scheme.onSurface else scheme.surfaceContainerHigh)
-                    .clickable(role = Role.Tab) { onOpen(page) }
+                    .clickable(contact, LocalIndication.current, role = Role.Tab) { onOpen(page) }
                     .semantics { contentDescription = L10n.tr(page.title); selected = on },
                 contentAlignment = Alignment.Center,
             ) {
@@ -132,10 +136,11 @@ private fun QuickSwitches(quick: List<GlassToolbarAction>) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Ui.Space.xs)) {
         quick.forEach { action ->
             val on = action.selected
+            val contact = remember { MutableInteractionSource() }
             Column(
-                Modifier.weight(1f).heightIn(min = 60.dp).clip(Ui.Shape.control)
+                Modifier.weight(1f).heightIn(min = 60.dp).contactMotion(contact, action.enabled).clip(Ui.Shape.control)
                     .background(if (on) scheme.onSurface else scheme.surfaceContainerHigh)
-                    .clickable(enabled = action.enabled, role = Role.Button) { action.onClick() }
+                    .clickable(contact, LocalIndication.current, enabled = action.enabled, role = Role.Button) { action.onClick() }
                     .semantics(mergeDescendants = true) { if (on) selected = true }
                     .padding(Ui.Space.xs),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -153,8 +158,9 @@ private fun QuickSwitches(quick: List<GlassToolbarAction>) {
 @Composable
 private fun QuickLine(action: GlassToolbarAction) {
     val scheme = MaterialTheme.colorScheme
+    val contact = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().height(52.dp).clickable(enabled = action.enabled, role = Role.Button) { action.onClick() }
+        Modifier.fillMaxWidth().height(52.dp).contactMotion(contact, action.enabled).clickable(contact, LocalIndication.current, enabled = action.enabled, role = Role.Button) { action.onClick() }
             .semantics(mergeDescendants = true) { if (action.selected) selected = true }
             .padding(horizontal = Ui.Space.xs),
         verticalAlignment = Alignment.CenterVertically,
@@ -170,8 +176,9 @@ private fun QuickLine(action: GlassToolbarAction) {
 @Composable
 private fun SettingsDetailRow(page: SettingsPage, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    val contact = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClick = onClick)
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).contactMotion(contact).clickable(contact, LocalIndication.current, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { contentDescription = L10n.tr(page.title) }
             .padding(horizontal = Ui.Space.xs, vertical = Ui.Space.xs),
         verticalAlignment = Alignment.CenterVertically,
@@ -193,9 +200,10 @@ private fun SettingsDetailRow(page: SettingsPage, onClick: () -> Unit) {
 @Composable
 private fun SettingsCard(page: SettingsPage, modifier: Modifier, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    val contact = remember { MutableInteractionSource() }
     Column(
-        modifier.height(84.dp).clip(Ui.Shape.control).background(scheme.surfaceContainerLow)
-            .clickable(role = Role.Button, onClick = onClick)
+        modifier.height(84.dp).contactMotion(contact).clip(Ui.Shape.control).background(scheme.surfaceContainerLow)
+            .clickable(contact, LocalIndication.current, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { contentDescription = L10n.tr(page.title) }
             .padding(Ui.Space.m),
         verticalArrangement = Arrangement.SpaceBetween,

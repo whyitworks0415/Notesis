@@ -8,13 +8,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class LiquidMotionTest {
-    private val ios = SkinSettings(liquidStyle = LiquidStyle.IOS)
+    private val ios = SkinSettings()
 
-    @Test fun `this app's glass and switched-off motion keep the app's own`() {
-        val own = SkinSettings()
-        assertNull(own.slideProfile())
-        assertNull(own.pressRecipe())
-        assertNull(own.openProfile())
+    @Test fun `switched-off motion keeps the app's own`() {
         val off = ios.copy(ios = ios.ios.copy(motion = ProjectMotion(press = false, slide = false, open = false)))
         assertNull(off.slideProfile())
         assertNull(off.pressRecipe())
@@ -34,36 +30,16 @@ class LiquidMotionTest {
         assertEquals(1.30f, press.scale(168f, 168f, 3f), 0.01f)
     }
 
-    @Test fun `Mornye swells by a tenth of the short side, 2 to 5 points`() {
-        val press = SkinSettings(liquidStyle = LiquidStyle.MORNYE).pressRecipe()!!
-        // A 40 pt button: 4 points over its 40.
-        assertEquals(1f + 4f / 40f, press.scale(40f, 40f, 1f), 0.0001f)
-        // A wide bar moves no more than 5 points along its length.
-        assertEquals(1f + 5f / 400f, press.scale(400f, 56f, 1f), 0.0001f)
-        // At 2x density the same in points.
-        assertEquals(1f + 8f / 80f, press.scale(80f, 80f, 2f), 0.0001f)
-        assertEquals(2f, mornyeSwell(10f, 10f, 1f), 0f)
-        // Its spring: stiffness 420, damping 24, underdamped.
-        assertEquals(24.0 / (2.0 * Math.sqrt(420.0)), MORNYE_PRESS_RATIO.toDouble(), 0.0001)
-    }
-
     @Test fun `the slide springs are the projects'`() {
         val i = ios.slideProfile()!!
         // GlassSpring.interactive(150 ms, 0.14) and snappy(350 ms): 4 pi^2 / t^2, ratio 1 - bounce.
         assertEquals(4 * Math.PI * Math.PI / (0.15 * 0.15), i.follow!!.first, 0.01)
         assertEquals(4 * Math.PI * Math.PI / (0.35 * 0.35), i.travel.first, 0.01)
         assertEquals(2 * 0.85 * Math.sqrt(i.travel.first), i.travel.second, 0.001)
-        // Mornye's pill lands critically damped in about 240 ms and lifts on its press spring.
-        val m = SkinSettings(liquidStyle = LiquidStyle.MORNYE).slideProfile()!!
-        assertNull(m.follow)
-        assertEquals(4 * Math.PI * Math.PI / (0.24 * 0.24), m.travel.first, 0.01)
-        assertEquals(2 * Math.sqrt(m.travel.first), m.travel.second, 0.001)
-        assertEquals(420.0 to 24.0, m.liftX)
     }
 
     @Test fun `glass and Material use the rounded window transition`() {
         assertEquals(PourOpen, ios.openProfile())
-        assertEquals(PourOpen, SkinSettings(liquidStyle = LiquidStyle.MORNYE).openProfile())
         assertTrue(PourOpen.reveal)
         assertTrue(MaterialOpen.reveal)
     }

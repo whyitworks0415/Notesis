@@ -61,8 +61,7 @@ internal fun Modifier.revealOutOf(growth: PopupGrowth, corner: Dp, anchor: (Layo
     val layer = rememberGraphicsLayer()
     // The size the layer was last recorded at; 0 until the first recording.
     val recorded = remember { IntArray(2) }
-    val iosGlass = LocalSkin.current == Skin.LIQUID_GLASS &&
-        LocalSkinSettings.current.liquidStyle == LiquidStyle.IOS
+    val iosGlass = LocalSkin.current == Skin.LIQUID_GLASS
     return this.onGloballyPositioned { coordinates ->
         val at = anchor(coordinates) ?: return@onGloballyPositioned
         local[0] = at.x; local[1] = at.y

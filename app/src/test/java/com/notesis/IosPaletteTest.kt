@@ -7,54 +7,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class MornyeLookTest {
-    @Test fun `the accents are iOS's, red by default, and one follows the app`() {
-        assertEquals(MornyeAccent.RED, MornyeGlass().accent)
-        assertEquals(0xFFCC2E33.toInt(), MornyeAccent.RED.argb(dark = false, appAccent = 0))
-        assertEquals(0xFFFF453A.toInt(), MornyeAccent.RED.argb(dark = true, appAccent = 0))
-        assertEquals(0xFF0071E3.toInt(), MornyeAccent.BLUE.argb(dark = false, appAccent = 0))
-        assertEquals(0xFF123456.toInt(), MornyeAccent.APP.argb(dark = true, appAccent = 0xFF123456.toInt()))
-        assertEquals(MornyeAccent.RED, MornyeAccent.fromName("nothing"))
-        assertEquals(MornyeAccent.PINK, MornyeAccent.fromName("PINK"))
+class IosPaletteTest {
+    @Test fun `the accents are iOS's, blue by default, and one follows the app`() {
+        assertEquals(IosAccent.BLUE, IosGlass().accent)
+        assertEquals(0xFFCC2E33.toInt(), IosAccent.RED.argb(dark = false, appAccent = 0))
+        assertEquals(0xFFFF453A.toInt(), IosAccent.RED.argb(dark = true, appAccent = 0))
+        assertEquals(0xFF0071E3.toInt(), IosAccent.BLUE.argb(dark = false, appAccent = 0))
+        assertEquals(0xFF123456.toInt(), IosAccent.APP.argb(dark = true, appAccent = 0xFF123456.toInt()))
+        assertEquals(IosAccent.BLUE, IosAccent.fromName("nothing"))
+        assertEquals(IosAccent.PINK, IosAccent.fromName("PINK"))
     }
 
-    @Test fun `its settings survive a round trip and come back in range`() {
-        val set = MornyeGlass(clarity = 0.3f, outlines = false, accent = MornyeAccent.GREEN, corner = 20f,
-            motion = ProjectMotion(press = false))
-        assertEquals(set, MornyeGlass.fromJson(set.toJson()))
-        assertEquals(MornyeGlass(), MornyeGlass.fromJson(null))
-    }
-
-    @Test fun `the blur clears as the clarity rises`() {
-        assertEquals(16f, mornyeBlurSigma(0.3f), 0f)
-        assertEquals(6f, mornyeBlurSigma(0.75f), 0f)
-        assertEquals(2f, mornyeBlurSigma(0.95f), 0f)
-        // Android's blur radius r gives sigma 0.57735 r + 0.5.
-        assertEquals(6f, 0.57735f * blurRadiusForSigma(6f) + 0.5f, 0.0001f)
-        assertEquals(0f, blurRadiusForSigma(0f), 0f)
-    }
-
-    @Test fun `a bar is clearer than a panel, and the light glass is white`() {
-        val bar = mornyeFill(0.75f, panel = false, dark = false)
-        val panel = mornyeFill(0.75f, panel = true, dark = false)
-        assertTrue(bar.alpha < panel.alpha)
-        assertTrue(bar.red > 0.95f && bar.green > 0.95f && bar.blue > 0.95f)
-        // Fully clear, a bar is the clear fill: white at 46%.
-        assertEquals(0.46f, mornyeFill(1f, panel = false, dark = false).alpha, 0.01f)
-        // Muddier as the clarity falls.
-        assertTrue(mornyeFill(0.1f, panel = true, dark = false).alpha >= panel.alpha)
-        // The dark glass is dark.
-        val dark = mornyeFill(0.75f, panel = true, dark = true)
-        assertTrue(dark.red < 0.3f)
-    }
-
-    @Test fun `Mornye's scheme takes its accent and iOS's greys`() {
-        val accent = MornyeAccent.TEAL.light
-        val light = mornyeScheme(schemeFrom(accent), accent, dark = false)
+    @Test fun `the grouped scheme takes its accent and iOS's greys`() {
+        val accent = IosAccent.TEAL.light
+        val light = iosGroupedScheme(schemeFrom(accent), accent, dark = false)
         assertEquals(accent, light.primary.toArgb())
         assertEquals(Color(0xFFF2F2F7), light.surfaceContainer)
         assertEquals(Color.White, light.surface)
-        val dark = mornyeScheme(schemeFrom(accent, dark = true), accent, dark = true)
+        val dark = iosGroupedScheme(schemeFrom(accent, dark = true), accent, dark = true)
         assertEquals(Color.Black, dark.surface)
         assertEquals(Color(0xFF2C2C2E), dark.surfaceContainerHigh)
     }
@@ -106,17 +76,17 @@ class MornyeLookTest {
         assertEquals(40, squircleSegments(1e6f))
     }
 
-    @Test fun `Mornye's corners are smooth until switched off`() {
-        assertEquals(true, MornyeGlass().smoothCorners)
-        val off = MornyeGlass(smoothCorners = false)
-        assertEquals(off, MornyeGlass.fromJson(off.toJson()))
+    @Test fun `the corners are smooth until switched off`() {
+        assertEquals(true, SkinSettings().smoothCorners)
+        val off = IosGlass(smoothCorners = false)
+        assertEquals(off, IosGlass.fromJson(off.toJson()))
     }
 
     @Test fun `capsules and circles resolve to native rounded outlines without polygon tessellation`() {
         val density = androidx.compose.ui.unit.Density(2f)
         val dir = androidx.compose.ui.unit.LayoutDirection.Ltr
         // 96x96 circle button or 956x96 pill toolbar with 29dp (58px) corner -> exact rounded rect.
-        val pill = MornyeSquircleShape(androidx.compose.foundation.shape.CornerSize(29.dp))
+        val pill = ContinuousCornerShape(androidx.compose.foundation.shape.CornerSize(29.dp))
         val pillOutline = pill.createOutline(androidx.compose.ui.geometry.Size(956f, 96f), dir, density)
         assertTrue(pillOutline is androidx.compose.ui.graphics.Outline.Rounded)
         val circleOutline = pill.createOutline(androidx.compose.ui.geometry.Size(96f, 96f), dir, density)
@@ -127,22 +97,36 @@ class MornyeLookTest {
         assertTrue(!squircleUsesRoundedOutline(58f, 600f, 400f))
     }
 
-    @Test fun `iOS takes Mornye's colours with its own blue`() {
-        val ios = SkinSettings(liquidStyle = LiquidStyle.IOS)
-        assertEquals(MornyeAccent.BLUE, ios.ios.accent)
+    @Test fun `iOS has its own blue until another is chosen`() {
+        val ios = SkinSettings()
+        assertEquals(IosAccent.BLUE, ios.ios.accent)
         val scheme = lookScheme(null, Skin.LIQUID_GLASS, ios)
         assertTrue(chromeContrast(scheme.primary, scheme.surfaceContainerHighest) >= 5.49f)
         assertTrue(scheme.primary.blue > scheme.primary.red)
         assertEquals(Color(0xFFF2F2F7), scheme.surfaceContainer)
         assertEquals(true, ios.smoothCorners)
-        assertEquals(false, SkinSettings().smoothCorners)
-        val green = ios.copy(ios = ios.ios.copy(accent = MornyeAccent.GREEN))
+        val green = ios.copy(ios = ios.ios.copy(accent = IosAccent.GREEN))
         val greenScheme = lookScheme(null, Skin.LIQUID_GLASS, green)
         assertTrue(chromeContrast(greenScheme.primary, greenScheme.surfaceContainerHighest) >= 5.49f)
         assertTrue(greenScheme.primary.green > greenScheme.primary.red)
         assertEquals(green.ios, IosGlass.fromJson(green.ios.toJson()))
     }
 
-
-
+    @Test fun `the iOS accent reaches its scheme, and the other looks keep the app's colours`() {
+        for (dark in listOf(false, true)) {
+            val base = SkinSettings(themeMode = if (dark) AppThemeMode.DARK else AppThemeMode.LIGHT)
+            val primaries = listOf(IosAccent.RED, IosAccent.GREEN, IosAccent.PURPLE).map { accent ->
+                lookScheme(null, Skin.LIQUID_GLASS, base.copy(ios = base.ios.copy(accent = accent))).primary
+            }
+            assertEquals(3, primaries.toSet().size)
+            val app = lookScheme(null, base)
+            for (skin in listOf(Skin.MATERIAL, Skin.GLASSMORPHISM)) {
+                assertEquals(app.primary, lookScheme(null, skin, base).primary)
+                assertEquals(app.surface, lookScheme(null, skin, base).surface)
+            }
+            assertEquals(Skin.NOIR.sheet!!.schemeFor(dark, false).primary, lookScheme(null, Skin.NOIR, base).primary)
+        }
+        val amoled = SkinSettings(themeMode = AppThemeMode.DARK, amoled = true)
+        assertEquals(Color.Black, lookScheme(null, Skin.LIQUID_GLASS, amoled).background)
+    }
 }

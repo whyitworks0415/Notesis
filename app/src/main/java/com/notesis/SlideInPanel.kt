@@ -63,9 +63,11 @@ private fun slideProgress(visible: Boolean, instantExit: Boolean): Animatable<Fl
     val velocity = remember { floatArrayOf(0f) }
     var present by remember { mutableStateOf(visible) }
     LaunchedEffect(visible, animate) {
+        // Another tab of the same panel: what it holds changes, the panel stays.
+        val inPlace = SidePanel.changesInPlace()
         if (visible) {
             present = true
-            if (animate) ChromeMotion.during {
+            if (animate && !inPlace) ChromeMotion.during {
                 // The first frame with the panel in it is the slow one; the
                 // slide starts after it, not on it.
                 if (progress.value == 0f) awaitFirstFrames()
@@ -77,7 +79,7 @@ private fun slideProgress(visible: Boolean, instantExit: Boolean): Animatable<Fl
             }
         } else {
             if (progress.value == 0f && !progress.isRunning) { velocity[0] = 0f; present = false; return@LaunchedEffect }
-            if (animate && !instantExit) ChromeMotion.during { progress.animateTo(0f, sidebarClose(), initialVelocity = velocity[0]) { velocity[0] = this.velocity }; velocity[0] = 0f }
+            if (animate && !instantExit && !inPlace) ChromeMotion.during { progress.animateTo(0f, sidebarClose(), initialVelocity = velocity[0]) { velocity[0] = this.velocity }; velocity[0] = 0f }
             else { velocity[0] = 0f; progress.snapTo(0f) }
             present = false
         }
@@ -150,14 +152,3 @@ internal class SlideSpeed {
         return velocity
     }
 }
-
-/** The panels that share the end edge: one at a time. */
-internal enum class SideSheetSlot { PAGES, SETTINGS, LAYERS, AGENT }
-
-/**
- * Which panel stays when [opened] are open and [shown] was the one there: the
- * one just opened, which is any but [shown]; or [shown] if it is the only one
- * left; or none.
- */
-internal fun nextSideSheet(shown: SideSheetSlot?, opened: List<SideSheetSlot>): SideSheetSlot? =
-    opened.firstOrNull { it != shown } ?: opened.firstOrNull()

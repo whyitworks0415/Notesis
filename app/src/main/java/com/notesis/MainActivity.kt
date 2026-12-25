@@ -337,9 +337,10 @@ class MainActivity : ComponentActivity() {
             // the accent changes: forty tones is forty bisections, which is
             // nothing once and not nothing on every recomposition.
             val darkMode = look.themeMode == AppThemeMode.DARK
-            val scheme = remember(look.accent, look.highContrast, darkMode, look.dynamicColor, look.amoled, skin) {
-                // The sheet looks have colours of their own, whatever accent was chosen for the others.
-                skin.sheet?.schemeFor(darkMode, look.highContrast) ?: lookScheme(this@MainActivity, look)
+            val scheme = remember(look.accent, look.highContrast, darkMode, look.dynamicColor, look.amoled, skin,
+                look.ios.accent) {
+                // The sheet looks and iOS have colours of their own.
+                lookScheme(this@MainActivity, skin, look)
             }
             // edge-to-edge 시스템 바의 아이콘도 앱 모드와 동시에 바꿉니다.
             SideEffect {
@@ -357,11 +358,7 @@ class MainActivity : ComponentActivity() {
                 typography = remember(skin) { chromeTypography().let { base -> skin.sheet?.type?.invoke(base) ?: base } },
                 shapes = skin.sheet?.shapes ?: Ui.shapes,
             ) {
-            ProvideSkin(skin, look, onLiquidStyle = { style ->
-                val next = look.copy(liquidStyle = style)
-                look = next
-                lookStore.save(next)
-            }) {
+            ProvideSkin(skin, look) {
             // The system's largest font sizes, kept to one the bars, buttons
             // and panels have room for: past it their words were cut off
             // rather than the controls growing, most of all on a phone.
@@ -937,10 +934,8 @@ internal const val IMAGE_CACHE_BYTES = 48 * 1024 * 1024
 internal val FLOATING_BAR_MAX = 940.dp
 /** Near the reference file's 6.7:1, so the filled part is not lost in the cap. */
 internal val SLIDER_TRACK = 170.dp
-internal val WEB_PANEL_WIDTH = 460.dp
 internal const val WEB_LOG_MAX = 40
 internal const val WEB_LOG_LINE = 300
-internal val WEB_PANEL_MIN = 280.dp
 internal val WEB_PANEL_MAX = 1100.dp
 /** The floating web window is never smaller than this either way. */
 internal val WEB_POPUP_MIN = 280.dp

@@ -101,7 +101,12 @@ private enum class PillKind { ALARM, TIMER_DONE, TIMER, STOPWATCH, STUDY, IDLE }
  * the panel bend that screen's own recording - no second capture of the page.
  */
 @Composable
-internal fun ClockOverlay(modifier: Modifier = Modifier) {
+internal fun ClockOverlay(
+    modifier: Modifier = Modifier,
+    /** Where the button waits on this screen until it has been dragged somewhere: this far off the foot, at the start edge or [restAtEnd]. */
+    restAbove: androidx.compose.ui.unit.Dp? = null,
+    restAtEnd: Boolean = false,
+) {
     val clock = StudyClock
     val kind by remember {
         derivedStateOf {
@@ -121,7 +126,7 @@ internal fun ClockOverlay(modifier: Modifier = Modifier) {
         Box(modifier.fillMaxSize()) {
             kind?.let { current ->
                 // Kept clear of the status bar and any cutout, as the bars are.
-                BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(ChromeInsets)) { ClockPill(current) }
+                BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(ChromeInsets)) { ClockPill(current, restAbove, restAtEnd) }
             }
             Planner.open?.let { ToolPanelHost(it) }
         }
@@ -133,7 +138,7 @@ internal val TabularDigits = TextStyle(fontFeatureSettings = "tnum")
 // ---- the pill ------------------------------------------------------------------------
 
 @Composable
-private fun BoxWithConstraintsScope.ClockPill(kind: PillKind) {
+private fun BoxWithConstraintsScope.ClockPill(kind: PillKind, restAbove: androidx.compose.ui.unit.Dp?, restAtEnd: Boolean) {
     val clock = StudyClock
     val scheme = MaterialTheme.colorScheme
     val margin = with(LocalDensity.current) { 16.dp.toPx() }
@@ -142,6 +147,12 @@ private fun BoxWithConstraintsScope.ClockPill(kind: PillKind) {
     val freeWidth = (constraints.maxWidth - size.width - 2 * margin).coerceAtLeast(1f)
     val freeHeight = (constraints.maxHeight - size.height - 2 * margin).coerceAtLeast(1f)
     val free by rememberUpdatedState(Offset(freeWidth, freeHeight))
+    val lift = restAbove?.let { with(LocalDensity.current) { it.toPx() } }
+    // Read while placing and at a drag's start: the place it was dragged to, or this screen's own until then.
+    val place = rememberUpdatedState({
+        if (lift != null && !clock.buttonMoved) Offset(if (restAtEnd) 1f else 0f, (1f - lift / freeHeight).coerceIn(0f, 1f))
+        else Offset(clock.buttonX, clock.buttonY)
+    })
     val alert = kind == PillKind.ALARM || kind == PillKind.TIMER_DONE
     val shape = Ui.Shape.pill
     val glass = !alert && LocalSkinSettings.current.iosPartOn(LocalSkin.current) { it.clockGlass }
@@ -149,10 +160,8 @@ private fun BoxWithConstraintsScope.ClockPill(kind: PillKind) {
         Modifier
             // Read while placing, so dragging moves the pill without recomposing it.
             .offset {
-                IntOffset(
-                    (margin + clock.buttonX * freeWidth).roundToInt(),
-                    (margin + clock.buttonY * freeHeight).roundToInt(),
-                )
+                val at = place.value()
+                IntOffset((margin + at.x * freeWidth).roundToInt(), (margin + at.y * freeHeight).roundToInt())
             }
             .onSizeChanged { size = it }
             // The panel grows out of the pill when the pill opens it.
@@ -166,7 +175,7 @@ private fun BoxWithConstraintsScope.ClockPill(kind: PillKind) {
                     .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.6f), shape)
             } else Modifier.skinMaterial(shape).clip(shape))
             .pointerInput(Unit) {
-                detectDragGestures(onDragEnd = { clock.saveButtonPlace() }) { change, drag ->
+                detectDragGestures(onDragStart = { place.value().let { clock.moveButton(it.x, it.y) } }, onDragEnd = { clock.saveButtonPlace() }) { change, drag ->
                     change.consume()
                     clock.moveButton(clock.buttonX + drag.x / free.x, clock.buttonY + drag.y / free.y)
                 }

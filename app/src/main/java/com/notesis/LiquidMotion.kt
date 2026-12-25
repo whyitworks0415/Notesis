@@ -10,9 +10,8 @@ import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
- * Each recipe's own motion, used where its [ProjectMotion] switch is on;
- * where it is off, or under this app's own glass, nothing here applies and the
- * motion is the app's as before.
+ * The iOS look's own motion, used where its [ProjectMotion] switch is on;
+ * where it is off nothing here applies and the motion is the app's.
  *
  * Springs given by a duration and a bounce are Flutter's
  * SpringDescription.withDurationAndBounce, as liquid_glass_widgets' GlassSpring
@@ -36,33 +35,22 @@ internal class SlideProfile(
     val liftY: Pair<Double, Double>,
 )
 
-/** The selection's motion under the recipe in use, or null for the app's own. */
+/**
+ * The selection's motion in the iOS look, or null for the app's own:
+ * GlassSpring.interactive() while the finger drags it, snappy(350 ms) when it
+ * is let go; the lens lifts and settles on snappy(300 ms).
+ */
 internal fun SkinSettings.slideProfile(): SlideProfile? {
-    if (projectMotion?.slide != true) return null
-    return when (liquidStyle) {
-        // GlassSpring.interactive() while the finger drags it, snappy(350 ms)
-        // when it is let go; the lens lifts and settles on snappy(300 ms).
-        LiquidStyle.IOS -> {
-            val drag = stiffnessFor(150)
-            val land = stiffnessFor(350)
-            val lift = stiffnessFor(300)
-            SlideProfile(
-                follow = drag to dampingFor(1.0 - 0.14, drag),
-                travel = land to dampingFor(1.0 - 0.15, land),
-                liftX = lift to dampingFor(1.0 - 0.15, lift),
-                liftY = lift to dampingFor(1.0 - 0.15, lift),
-            )
-        }
-        // Its selection pill slides on 220 ms of ease-out-cubic; as a spring, the
-        // critically damped one that settles in that time. The lens under the
-        // finger lifts on its press spring: stiffness 420, damping 24.
-        LiquidStyle.MORNYE -> {
-            val land = stiffnessFor(240)
-            val lift = MORNYE_PRESS_STIFFNESS.toDouble() to MORNYE_PRESS_DAMPING.toDouble()
-            SlideProfile(follow = null, travel = land to dampingFor(1.0, land), liftX = lift, liftY = lift)
-        }
-        LiquidStyle.NOTESIS -> null
-    }
+    if (!ios.motion.slide) return null
+    val drag = stiffnessFor(150)
+    val land = stiffnessFor(350)
+    val lift = stiffnessFor(300)
+    return SlideProfile(
+        follow = drag to dampingFor(1.0 - 0.14, drag),
+        travel = land to dampingFor(1.0 - 0.15, land),
+        liftX = lift to dampingFor(1.0 - 0.15, lift),
+        liftY = lift to dampingFor(1.0 - 0.15, lift),
+    )
 }
 
 /**
@@ -81,30 +69,18 @@ internal fun decelerate(factor: Float): Easing = Easing { t -> 1f - (1f - t).pow
 /** Android's AccelerateInterpolator(factor): t^(2 × factor). */
 internal fun accelerate(factor: Float): Easing = Easing { t -> t.pow(2f * factor) }
 
-/** The press under the recipe in use, or null for the app's own. */
+/**
+ * The press in the iOS look, or null for the app's own:
+ * LiquidStretch.nativePressGrowth, about 17 pt along the longest side, on
+ * snappy(250 ms, +0.1) into the press and bouncy(280 ms, +0.15) out.
+ */
 internal fun SkinSettings.pressRecipe(): PressRecipe? {
-    if (projectMotion?.press != true) return null
-    return when (liquidStyle) {
-        // LiquidStretch.nativePressGrowth: ~17 pt along the longest side, on
-        // snappy(250 ms, +0.1) into the press and bouncy(280 ms, +0.15) out.
-        LiquidStyle.IOS -> PressRecipe(
-            scale = { w, h, d -> 1f + 17f * d / max(max(w, h), 1f) },
-            press = spring(dampingRatio = 1f - 0.25f, stiffness = stiffnessFor(250).toFloat()),
-            release = spring(dampingRatio = 1f - 0.45f, stiffness = stiffnessFor(280).toFloat()),
-        )
-        // MornyeGlassPress: a fixed swell of a tenth of the short side, held
-        // between 2 and 5 points, so a wide bar moves no more than a button,
-        // on an underdamped spring (stiffness 420, damping 24) both ways.
-        LiquidStyle.MORNYE -> {
-            val spring = spring<Float>(dampingRatio = MORNYE_PRESS_RATIO, stiffness = MORNYE_PRESS_STIFFNESS)
-            PressRecipe(
-                scale = { w, h, d -> 1f + mornyeSwell(w, h, d) / max(max(w, h), 1f) },
-                press = spring,
-                release = spring,
-            )
-        }
-        LiquidStyle.NOTESIS -> null
-    }
+    if (!ios.motion.press) return null
+    return PressRecipe(
+        scale = { w, h, d -> 1f + 17f * d / max(max(w, h), 1f) },
+        press = spring(dampingRatio = 1f - 0.25f, stiffness = stiffnessFor(250).toFloat()),
+        release = spring(dampingRatio = 1f - 0.45f, stiffness = stiffnessFor(280).toFloat()),
+    )
 }
 
 /**
@@ -142,27 +118,8 @@ internal class OpenProfile(
 
 private val EaseIn = CubicBezierEasing(0.42f, 0f, 1f, 1f)
 
-/** The opening under the recipe in use, or null for the app's own. */
-internal fun SkinSettings.openProfile(): OpenProfile? {
-    if (projectMotion?.open != true) return null
-    return when (liquidStyle) {
-        // iOS and Mornye together: its menus pour out of the button as
-        // Mornye's do, the glass growing round content that stays its size.
-        LiquidStyle.IOS -> PourOpen
-        // Mornye's context menu: poured out of the button (see [PourOpen]).
-        LiquidStyle.MORNYE -> PourOpen
-        LiquidStyle.NOTESIS -> null
-    }
-}
-
-/** Mornye's press spring: stiffness 420, damping 24, so a release overshoots a little and settles. */
-internal const val MORNYE_PRESS_STIFFNESS = 420f
-internal const val MORNYE_PRESS_DAMPING = 24f
-internal val MORNYE_PRESS_RATIO: Float = (MORNYE_PRESS_DAMPING / (2.0 * sqrt(MORNYE_PRESS_STIFFNESS.toDouble()))).toFloat()
-
-/** How far a Mornye control swells under a finger, in px: a tenth of its short side, 2 to 5 points. */
-internal fun mornyeSwell(width: Float, height: Float, density: Float): Float =
-    (minOf(width, height) * 0.10f).coerceIn(2f * density, 5f * density)
+/** The opening in the iOS look (see [PourOpen]), or null for the app's own. */
+internal fun SkinSettings.openProfile(): OpenProfile? = if (ios.motion.open) PourOpen else null
 
 /**
  * The scale a poured menu is drawn at for a spring [progress]: out of [start]
@@ -179,7 +136,7 @@ internal fun pourScale(progress: Float, start: Float): Float = when {
 internal const val POUR_OVERSHOOT_KEPT = 0.35f
 
 /**
- * The pouring spring: Mornye's own, a damping ratio of 0.62 at 15 radians a
+ * The pouring spring: a damping ratio of 0.62 at 15 radians a
  * second. Paced by the motion speed (1.3 by default) it runs at about 19,
  * which a 60 Hz screen shows moving on the first frame after the tap.
  */
@@ -189,7 +146,7 @@ internal const val POUR_STIFFNESS = 15f * 15f
 private val EaseInCubic = CubicBezierEasing(0.32f, 0f, 0.67f, 0f)
 
 /**
- * Mornye's context menu, as the glass looks open every menu and panel: a drop
+ * How the glass looks open every menu and panel, after Mornye's context menu: a drop
  * at the button runs down - the height first, on an underdamped spring - and
  * spreads 50 ms later to its width, landing with a small wobble; the glass is
  * seen from the start and the rows fade up on it (see PopupReveal.kt). It goes
@@ -210,7 +167,7 @@ internal val PourOpen = OpenProfile(
     reveal = true,
 )
 
-/** How long the width waits behind the height, as Mornye's does, before the global speed. */
+/** How long the width waits behind the height, before the global speed. */
 internal const val POUR_WIDTH_DELAY_MS = 50
 
 /** A 44-point drop against a panel of about 360: where a poured menu starts. */

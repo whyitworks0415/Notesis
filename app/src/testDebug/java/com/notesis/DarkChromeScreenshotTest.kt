@@ -193,7 +193,6 @@ class DarkChromeScreenshotTest {
         val skin = Skin.LIQUID_GLASS
         val look = SkinSettings(
             themeMode = if (dark) AppThemeMode.DARK else AppThemeMode.LIGHT,
-            liquidStyle = LiquidStyle.IOS,
             sidebarClarity = 1f,
             dynamicColor = false,
         )

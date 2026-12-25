@@ -29,6 +29,26 @@ class ChromePaletteTest {
         }
     }
 
+    @Test fun `dark glass carries its words over white paper and keeps some of the page`() {
+        val look = SkinSettings(themeMode = AppThemeMode.DARK)
+        val scheme = skinColors(lookScheme(null, look), look, Skin.GLASSMORPHISM)
+        // Clear, a trace of white, thin dark, and the white a turned-up contrast makes solid.
+        for (body in listOf(Color.Transparent, Color.White.copy(alpha = 0.075f), scheme.surface.copy(alpha = 0.3f),
+            Color.White.copy(alpha = 0.94f))) {
+            val glass = darkGlassBody(body, scheme.surface, scheme.onSurfaceVariant)
+            for (paper in listOf(Color.White, Color(0xFFFAF8F2), Color.Black)) {
+                legible(scheme.onSurface, glass.compositeOver(paper))
+                legible(scheme.onSurfaceVariant, glass.compositeOver(paper))
+            }
+        }
+        assertTrue(darkGlassBody(Color.Transparent, scheme.surface, scheme.onSurfaceVariant).alpha < 0.9f)
+        legible(inkOnChrome(Color.Black, scheme), scheme.surfaceContainerHighest)
+        assertEquals(Color.Black, inkOnChrome(Color.Black, lookScheme(null, SkinSettings())))
+        // One that reads already is not touched.
+        val solid = scheme.surface.copy(alpha = 0.95f)
+        assertEquals(solid, darkGlassBody(solid, scheme.surface, scheme.onSurfaceVariant))
+    }
+
     @Test fun `AMOLED and high contrast keep their choices without modifying stored settings`() {
         val look = SkinSettings(themeMode = AppThemeMode.DARK, highContrast = true, amoled = true)
         val before = look.toJson()

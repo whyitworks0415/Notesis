@@ -90,18 +90,31 @@ S6 Lite, SM-P61x/P62x). Kotlin, Jetpack Compose for the chrome, a custom
 - The pen path is latency-critical: no allocation, Compose state writes or
   file work per pen event. Background work gives way while the pen is down
   (`InteractionGovernor`, `penWorking`).
-- Chrome has three looks, chosen in Appearance (`AppSkin`, `LocalSkin`): Material,
-  Glassmorphism and Liquid glass, back since 0.99.18 at the owner's request. All
+- Chrome's looks are chosen in Appearance (`AppSkin`, `LocalSkin`): Material,
+  Glassmorphism, iOS and the flat ones (Paper, Folio, Slate, Linen, Noir). iOS is
+  `Skin.LIQUID_GLASS` in code and in saved settings. The two other glass recipes,
+  Mornye's and Notesis's own Liquid glass, were removed at the owner's request:
+  do not bring them back. All
   chrome goes through `SkinSurface` / `skinMaterial`, so a look lands everywhere;
   the glass looks through what the note and library screens record
   (`recordBackdrop`, `captureLiquidGlassBackdrop`), never through the chrome. The
-  Liquid glass lens needs the Backdrop library, whose classes are Java 21: JVM
+  iOS lens needs the Backdrop library, whose classes are Java 21: JVM
   tests that load it run on Java 21 (CI's screenshot step). The pouring popup
   animation stays in `archive/popup-pour`.
   New things that appear grow out of what made them (`PopupGrowth`,
   `revealOutOf`).
+- Every control answers the pen and the finger the same way: `contactMotion`
+  (`ContactMotion.kt`) lifts it a few dp under a hovering pen and gives under a
+  press. It draws only, so hit areas stay put, and is off with animations off or
+  high contrast. There is no grey wash on hover or press; use this instead.
+- Parts drawn anew (the library, the functions menu) are `DesignVariant.FRESH` and
+  the default; the older layouts stay choosable in Appearance → Layouts.
 - Before changing the note screen's toolbar, glass or spacing, read
-  `docs/design-writing-screen.md`.
+  `docs/design-writing-screen.md`. `docs/design-layout-map.md` names every part
+  of the interface by where it is on screen.
+- Pages, layers, the agent, the web and settings are tabs of one side panel
+  (`SidePanel.kt`): one width, one row of tabs, changed in place. Something new
+  for the side is a tab there, not a panel of its own.
 - Icons are static Material Symbols by default, with Reicons
   available as a saved choice. Keep the animated glyph player removed; motion
   belongs to controls, selection and navigation instead.
@@ -139,7 +152,7 @@ S6 Lite, SM-P61x/P62x). Kotlin, Jetpack Compose for the chrome, a custom
 
 | Area | Files |
 |---|---|
-| Library (home) | `MainActivity.kt` (`HomeScreen`), `HomeLibrary.kt` |
+| Library (home) | `HomeScreen.kt` (`HomeScreen`, `NoteCard`), `HomeBoard.kt` (continue writing), `HomeLibrary.kt` |
 | Note screen, toolbar | `MainActivity.kt` (`NoteScreen`, `Toolbar`), `FloatingToolbar.kt`, `ToolbarCustomize.kt` |
 | Canvas and ink | `InkCanvasView.kt`, `CompatWetInkView.kt` (S6 Lite wet ink), `PencilBrushes.kt` |
 | Storage | `Document.kt` (`NoteStore`, pages, save/load, whiteboard `board.bin`) |
@@ -147,13 +160,13 @@ S6 Lite, SM-P61x/P62x). Kotlin, Jetpack Compose for the chrome, a custom
 | Markdown notes, vault | `MarkdownNoteScreen.kt`, `MarkdownBlockEditor.kt` (Live blocks), `MarkdownLive.kt` (pure: blocks, inline rules, tables, slash menu, undo), `MarkdownReadView.kt` + `assets/viewer/md-read.*` (reading), `MarkdownText.kt`, `MarkdownVault*.kt` |
 | Settings | `SettingsSidebar.kt`, `ToolSettingsDialog.kt`, `PenPreset.kt` (`PenStore`) |
 | Diagnostics | `Diagnostics.kt`, `LatencyStats.kt`, `JankWatch.kt` (dropped frames → light mode), `MemoryTrim.kt` |
-| Page panel, Internet panel | `PageSidebar.kt`, `WebPanel.kt` |
+| Side panel and its tabs | `SidePanel.kt` (tabs, one at a time, width), `SettingsSidebar.kt` (`SettingsSidebarFrame`), `PageSidebar.kt`, `WebPanel.kt` |
 | Folders, smart folders, templates | `FolderPaths.kt` (paths `School/Maths`), `SmartFolders.kt`, `PaperPicker.kt` |
 | Note commands (`notesis ...`), terminal | `NoteCommands.kt` (pure: words, paths, undo), `NoteCommandStore.kt` (on disk), `Terminal.kt` (pure: completion, history, printing), `TerminalPanel.kt` (`TerminalHost`, `TerminalSession`) |
 | Agent sidebar | `AgentChat.kt` (requests to Termux by its RUN_COMMAND, the `ask` helper, answers), `AgentSidebar.kt` (the side sheet, opening Termux beside or in a window) |
 | Agent connection (MCP) | `AgentGuide.kt` (the guide and MCP prompts every agent gets), `McpProtocol.kt` (pure JSON-RPC, pictures, prompts), `AgentServer.kt` (HTTP and its checks), `AgentGateway.kt` (ask or make at once), `ChangeCards.kt` (what a command says it does, the log, the questions waiting), `AgentConnection.kt` (settings, `AgentRuntime`, `AgentService`), `AgentPanel.kt` (setup panel, approval card), `OpenNotes.kt` (notes on screen, `SharedNotes`) |
 | Backup, widget, updates | `AutoBackup.kt` (off by default), `NotesWidget.kt`, `AppUpdate.kt` (beta code) |
-| Look, popups | `Skin.kt`, `SkinKind.kt` (`Skin`, `AppSkin`), `SkinSettings.kt` (the corner's saved key still says `spotiglass…`), `LiquidGlass*.kt`, `LiquidStyles.kt`, `MornyeLook.kt`, `Frost.kt`, `PopupGrowth.kt`, `PopupReveal.kt`, `AppDialog.kt`, `AppMenu.kt` |
+| Look, popups | `Skin.kt`, `SkinKind.kt` (`Skin`, `AppSkin`), `SkinSettings.kt` (the corner's saved key still says `spotiglass…`), `LiquidGlass*.kt`, `LiquidStyles.kt`, `IosPalette.kt`, `Frost.kt`, `PopupGrowth.kt`, `PopupReveal.kt`, `AppDialog.kt`, `AppMenu.kt` |
 | Roadmap, archive | `Todo.md` (work in order), `archive/` (glass looks, not built) |
 
 ## Stable release and native checks

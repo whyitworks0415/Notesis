@@ -33,15 +33,18 @@ class SkinSettingsTest {
         assertEquals(32f, SkinSettings.fromJson("""{"spotiglassCorner": "x"}""").corner, 0f)
     }
 
-    @Test fun `the glass looks' settings saved while they were out come back as they were`() {
+    @Test fun `a look saved under a glass that is gone comes back as iOS, its lens at full strength`() {
         // Saved by 0.90 and kept untouched by the Material-only versions since.
-        val before = """{"blur": 12.5, "liquidStyle": "MORNYE", "mornye": {"accent": "BLUE"}, "accent": 1, "later": 3}"""
+        val before = """{"blur": 12.5, "liquidStyle": "MORNYE", "mornye": {"accent": "BLUE"}, "spotiglassResponse": 0, "spotiglassClarity": 0, "spotiglassCorner": 20, "accent": 1, "later": 3}"""
         val read = SkinSettings.fromJson(before)
         assertEquals(12.5f, read.blur, 0f)
-        assertEquals(LiquidStyle.MORNYE, read.liquidStyle)
+        assertEquals(SkinSettings().liquidGlassResponse, read.liquidGlassResponse, 0f)
+        assertEquals(SkinSettings().liquidGlassClarity, read.liquidGlassClarity, 0f)
+        assertEquals(20f, read.corner, 0f)
+        assertEquals(IosGlass(), read.ios)
         val saved = JSONObject(read.copy(accent = 2).toJson(kept = before))
         assertEquals(12.5, saved.getDouble("blur"), 0.0)
-        assertEquals("MORNYE", saved.getString("liquidStyle"))
+        assertEquals("IOS", saved.getString("liquidStyle"))
         assertEquals(2, saved.getInt("accent"))
         // A key this version does not read is kept for the one that does.
         assertEquals(3, saved.getInt("later"))

@@ -484,7 +484,7 @@ internal fun GlassActionButton(
     val visibleFill by animateColorAsState(fill, if (moves) MaterialMotion.effects() else snap(), label = "Action selection fill")
     val visibleContent by animateColorAsState(content, if (moves) MaterialMotion.effects() else snap(), label = "Action selection ink")
     Box(modifier.sizeIn(minWidth = Ui.Size.touchCompact, minHeight = Ui.Size.touchCompact)
-        .materialPressFeedback(interaction, enabled)
+        .materialPressFeedback(interaction, enabled, gives = !persistentGlass)
         .then(described)
         .clickable(enabled = enabled, role = Role.Button, interactionSource = interaction,
             indication = LocalIndication.current, onClick = onClick),
@@ -677,7 +677,7 @@ internal fun FloatingToolbar(
                                 columns.forEach { tools ->
                                     val selected = if (open && page == ToolbarMenu.AI) tools.indexOf(GlassToolbarTool.AI)
                                         else tools.indexOfFirst { it.mode == mode }
-                                    // Liquid glass: the selection is a lens that rises and slides with the finger.
+                                    // iOS: the selection is a lens that rises and slides with the finger.
                                     if (LocalSkin.current == Skin.LIQUID_GLASS) LiquidGlassBar(
                                         tools.map { LiquidGlassItem(it.label, it.icon(), toolColors[it.mode]) },
                                         selectedIndex = selected, onSelected = { pick(tools[it]) },
@@ -1296,8 +1296,9 @@ private fun ToolStrip(
                 }
                 .clickable(role = Role.Tab, onClick = { onPick(tool) }),
                 contentAlignment = Alignment.Center) {
+                val ink = tool.mode?.let { toolColors[it] }?.let { inkOnChrome(it, scheme) }
                 AppIcon(tool.icon(), null, Modifier.size((if (compact) 20.dp else 25.dp) * chromeScale),
-                    tint = if (chosen) tool.mode?.let { toolColors[it] } ?: scheme.primary else scheme.onSurface)
+                    tint = if (chosen) ink ?: scheme.primary else scheme.onSurface)
             }
         }
         // The whole thickness of the strip is the target, not just the pill.

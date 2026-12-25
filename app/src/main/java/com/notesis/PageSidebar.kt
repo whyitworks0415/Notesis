@@ -271,7 +271,7 @@ internal fun PageSidebar(
     pageThumbnail: (index: Int, widthPx: Int, onReady: () -> Unit) -> InkCanvasView.ThumbnailRequest? = { _, _, _ -> null },
     /** The last picture drawn of page n, at any size, to show while a new one is drawn. */
     stalePageThumbnail: (Int) -> Bitmap? = { null },
-    widthDp: Float = PAGE_SIDEBAR_DEFAULT_DP,
+    widthDp: Float = SETTINGS_SIDEBAR_DEFAULT_DP,
     onWidthChange: (Float) -> Unit = {},
     onClose: () -> Unit = {},
     /** How many page pictures go on a row of the grid. */
@@ -378,7 +378,7 @@ internal fun PageSidebar(
     // small change of the panel's width does not draw them all again: drawn at
     // a fixed 320 px, they were stretched on any card wider than that and blurred.
     val density = LocalDensity.current.density
-    val thumbWidthPx = pageThumbnailWidthPx(pageSidebarWidth(widthDp, LocalConfiguration.current.screenWidthDp.toFloat()),
+    val thumbWidthPx = pageThumbnailWidthPx(settingsSidebarWidth(widthDp, LocalConfiguration.current.screenWidthDp.toFloat()),
         columns.coerceIn(PAGE_GRID_COLUMNS), density)
     /** The picture of page [index] as it is now: written on, it is pictured afresh. */
     @Composable
@@ -392,7 +392,7 @@ internal fun PageSidebar(
         title = "Pages", canGoBack = false, onBack = {}, onClose = onClose,
         widthDp = widthDp, onWidthChange = onWidthChange, appear = appear,
         closeLabel = "Close the page panel", resizeLabel = "Resize the page panel",
-        widthRule = ::pageSidebarWidth, minDp = PAGE_SIDEBAR_MIN_DP,
+        slot = SideSheetSlot.PAGES,
     ) {
                 Column {
                     // Split, which note's pages, contents and tape the panel is about.

@@ -128,7 +128,7 @@ internal fun backdropAlignment(
 /**
  * The radius of the selection pill inside a tool strip [barHeight] tall, whose
  * own corner is [corner] and whose cells sit [inset] in from its edge: the
- * strip's drawn curve moved in by the inset. Liquid glass's resting pill and
+ * strip's drawn curve moved in by the inset. iOS's resting pill and
  * lens and the still skins' highlight all take it from here, so the three
  * skins round the selection the same.
  */

@@ -31,6 +31,10 @@ internal fun readableChrome(foreground: Color, background: Color, minimum: Float
     return lerp(ink, end, high)
 }
 
+/** The ink a chosen tool wears: as it writes, but lightened on dark chrome, where black ink would be lost. */
+internal fun inkOnChrome(ink: Color, scheme: ColorScheme): Color =
+    if (scheme.surface.luminance() < 0.5f) readableChrome(ink, scheme.surfaceContainerHighest) else ink
+
 /** Quiet mineral surfaces; wallpaper colours remain in the accent roles. No live effects. */
 internal fun materialStudioScheme(base: ColorScheme, dark: Boolean): ColorScheme {
     // Warm paper and warm charcoal rather than blue-grey: the chrome reads
@@ -81,7 +85,7 @@ internal fun readableScheme(base: ColorScheme): ColorScheme {
 }
 
 
-/** Separate black, grouped charcoal and raised graphite, with opaque secondary ink: Liquid glass's iOS recipe in the dark. */
+/** Separate black, grouped charcoal and raised graphite, with opaque secondary ink: the iOS look in the dark. */
 internal fun iosChromeScheme(base: ColorScheme, dark: Boolean): ColorScheme = readableScheme(
     if (!dark) base else base.copy(
         background = Color(0xFF101114), surface = Color(0xFF101114),
@@ -101,6 +105,30 @@ internal fun iosDarkReadingMaterial(panel: Boolean, amount: Float = 1f, bodyOpac
     return Color(0xFF15161B).copy(alpha =
         (floor + (1f - floor) * bodyOpacity.coerceIn(0f, 1f)) * amount.coerceIn(0f, 1f))
 }
+
+/**
+ * [body], a dark theme's glass, with as much of [ground] laid over it as [ink]
+ * needs to read when white paper is behind the pane - and no more, so the page
+ * still shows through. A note's paper stays white in a dark theme, so glass
+ * that is nearly clear puts light words on it. A body that already reads, or
+ * is more solid than that by choice, is kept as it is.
+ */
+internal fun darkGlassBody(body: Color, ground: Color, ink: Color, minimum: Float = DARK_GLASS_CONTRAST): Color {
+    val solid = ground.copy(alpha = 1f)
+    fun coated(coat: Float) = if (coat <= 0f) body else solid.copy(alpha = coat).compositeOver(body)
+    fun reads(coat: Float) = chromeContrast(ink, coated(coat).compositeOver(Color.White)) >= minimum
+    if (reads(0f)) return body
+    var low = 0f
+    var high = 1f
+    repeat(12) {
+        val middle = (low + high) / 2f
+        if (reads(middle)) high = middle else low = middle
+    }
+    return coated(high)
+}
+
+/** A little over the 4.5 that reading takes, for the light the glass catches on top. */
+private const val DARK_GLASS_CONTRAST = 5f
 
 internal fun chromeTypography(): Typography = Typography().let { base -> base.copy(
     headlineLarge = base.headlineLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp),

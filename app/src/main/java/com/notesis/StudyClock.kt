@@ -241,6 +241,9 @@ internal object StudyClock {
         prefs?.edit()?.putBoolean("buttonShown", shown)?.apply()
     }
 
+    /** Whether it has ever been dragged off where it starts. */
+    val buttonMoved: Boolean get() = buttonX != DEFAULT_BUTTON_X || buttonY != DEFAULT_BUTTON_Y
+
     fun moveButton(x: Float, y: Float) {
         buttonX = x.coerceIn(0f, 1f)
         buttonY = y.coerceIn(0f, 1f)

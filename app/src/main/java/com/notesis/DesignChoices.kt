@@ -13,20 +13,34 @@ import androidx.compose.runtime.setValue
  * canvas, in its order. Nothing here moves a feature: every variant reaches
  * the same actions, only grouped and placed differently.
  */
-internal enum class DesignVariant(val letter: String) { CURRENT("–"), A("A"), B("B"), C("C"), D("D") }
+internal enum class DesignVariant(val letter: String) { CURRENT("–"), A("A"), B("B"), C("C"), D("D"),
+    /** The app's present design, where a part has been drawn anew; see [DesignArea.fresh]. */
+    FRESH("★"),
+}
 
 /** The parts that have candidates, with each candidate's short name. */
-internal enum class DesignArea(val title: String, val names: List<String>) {
-    FUNCTIONS("Functions menu", listOf("Grouped by what it does", "Big four and a list", "Two panes", "Find and recent")),
+internal enum class DesignArea(val title: String, val names: List<String>, val fresh: Boolean = false) {
+    FUNCTIONS("Functions menu", listOf("Grouped by what it does", "Big four and a list", "Two panes", "Find and recent"), fresh = true),
     SETTINGS("Settings sidebar", listOf("Four groups", "Find and cards", "Icon rail", "This note and whole app")),
     PEN_POPUP("Pen settings", listOf("Stroke first, colour folded", "Saved pens first", "Three tabs", "Exact numbers")),
-    HOME("Library", listOf("Continue-writing shelf", "Wide cards", "By date", "Large covers")),
+    HOME("Library", listOf("Continue-writing shelf", "Wide cards", "By date", "Large covers"), fresh = true),
     SELECTION_BAR("Selection bar", listOf("Dark capsule", "Short bar with Done", "Size and colour on the bar", "Small sheet")),
     ;
 
     /** The candidate's name, or what [DesignVariant.CURRENT] means. */
     fun nameOf(variant: DesignVariant): String =
-        if (variant == DesignVariant.CURRENT) "As it was" else names[variant.ordinal - 1]
+        when (variant) {
+            DesignVariant.CURRENT -> "As it was"
+            DesignVariant.FRESH -> "New design"
+            else -> names[variant.ordinal - 1]
+        }
+
+    /** What this part looks like until a layout is chosen. */
+    val default: DesignVariant get() = if (fresh) DesignVariant.FRESH else DesignVariant.CURRENT
+
+    /** The layouts offered for it, the default first. */
+    val offered: List<DesignVariant> get() =
+        listOf(default) + DesignVariant.entries.filter { it != default && (it != DesignVariant.FRESH || fresh) }
 }
 
 /** What an action in the functions menu is, so a layout can place it wherever it puts that kind of thing. */
@@ -125,6 +139,16 @@ internal val SETTINGS_GROUPS: List<Pair<String, List<SettingsPage>>> = listOf(
 /** The quick actions a settings candidate keeps: only those that act on the screen in front of you. */
 internal val SETTINGS_QUICK = listOf(Fn.SCREEN, Fn.ROTATE, Fn.ZOOM, Fn.DOCK)
 
+/**
+ * The layout [area] was left in: [now] as saved since some parts were drawn
+ * anew, else [before]. A lettered candidate from before is still wanted; "as it
+ * was" from before was only the default of its day, so the new design is shown.
+ */
+internal fun savedVariant(area: DesignArea, now: String?, before: String?): DesignVariant {
+    fun read(name: String?) = area.offered.firstOrNull { it.name == name }
+    return read(now) ?: read(before)?.takeIf { it != DesignVariant.CURRENT } ?: area.default
+}
+
 /** The choices, kept on this tablet. */
 internal object DesignChoices {
     private val chosen = mutableStateMapOf<DesignArea, DesignVariant>()
@@ -132,21 +156,20 @@ internal object DesignChoices {
         private set
     private var store: android.content.SharedPreferences? = null
 
-    fun of(area: DesignArea): DesignVariant = chosen[area] ?: DesignVariant.CURRENT
+    fun of(area: DesignArea): DesignVariant = chosen[area] ?: area.default
 
     fun load(context: Context) {
         val prefs = context.getSharedPreferences("pens", Context.MODE_PRIVATE)
         store = prefs
         for (area in DesignArea.entries) {
-            chosen[area] = DesignVariant.entries.firstOrNull { it.name == prefs.getString(KEY + area.name, null) }
-                ?: DesignVariant.CURRENT
+            chosen[area] = savedVariant(area, prefs.getString(KEY_NOW + area.name, null), prefs.getString(KEY + area.name, null))
         }
         recentFunctions = prefs.getString(RECENT_KEY, null).orEmpty().split(',').filter { it.isNotEmpty() }
     }
 
     fun set(context: Context, area: DesignArea, variant: DesignVariant) {
         chosen[area] = variant
-        context.getSharedPreferences("pens", Context.MODE_PRIVATE).edit().putString(KEY + area.name, variant.name).apply()
+        context.getSharedPreferences("pens", Context.MODE_PRIVATE).edit().putString(KEY_NOW + area.name, variant.name).apply()
     }
 
     /** Remembers a function as just used, for candidate D's recent row. */
@@ -156,7 +179,9 @@ internal object DesignChoices {
         store?.edit()?.putString(RECENT_KEY, recentFunctions.joinToString(","))?.apply()
     }
 
+    /** Kept under before any part was drawn anew. */
     private const val KEY = "design."
+    private const val KEY_NOW = "design.v2."
     private const val RECENT_KEY = "design.recentFunctions"
 }
 

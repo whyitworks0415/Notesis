@@ -93,7 +93,7 @@ object Ui {
      * and panels opening, buttons answering a press, the selection moving,
      * the bar changing size. Springs are tuned to settle in it - the
      * envelope of a spring of damping ratio ζ falls to 2% in about
-     * 4 / (ζ ω), so ω = 4 / (ζ t). The Liquid glass recipes' own motion,
+     * 4 / (ζ ω), so ω = 4 / (ζ t). The iOS look's own motion,
      * where its switch is on, keeps the project it comes from.
      */
     object Motion {

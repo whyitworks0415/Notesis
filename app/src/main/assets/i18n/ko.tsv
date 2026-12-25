@@ -964,7 +964,6 @@ Icon set	아이콘 세트
 Panels, menus and the toolbar	패널, 메뉴, 툴바
 {0} sets its corner, blur, surface, rim and motion in Glass, with the numbers its project uses.	{0}은(는) 모서리, 블러, 표면, 가장자리, 움직임을 유리 탭에서 그 프로젝트의 값으로 정합니다.
 Corner radius	모서리 둥글기
-Shared by Material, Glassmorphism and Liquid glass. Liquid glass's other recipes keep their own.	Material, Glassmorphism, Liquid glass가 함께 씁니다. Liquid glass의 다른 방식은 각자의 값을 씁니다.
 Frost	서리
 How much the page behind is blurred, and how much colour comes through the blur.	뒤 페이지를 얼마나 흐리게 하고, 흐린 사이로 색이 얼마나 비칠지.
 Material panels are solid	Material 패널은 불투명합니다
@@ -972,8 +971,6 @@ Transparency	투명도
 0% is solid, 100% clear glass - the panels and the toolbar together. Menus and the pen panel stay solid enough to read.	0%는 불투명, 100%는 맑은 유리입니다. 패널과 툴바에 함께 적용됩니다. 메뉴와 펜 패널은 읽을 수 있을 만큼 불투명하게 유지됩니다.
 Reflection	반사
 The light the glass catches: its bright rim and the sheen across its top.	유리가 받는 빛: 밝은 가장자리와 위쪽의 광택.
-Glass optics belong to the Liquid glass style; {0} has none.	유리 광학은 Liquid glass 스타일에만 있습니다. {0}에는 없습니다.
-Use Liquid glass	Liquid glass 쓰기
 Lens	렌즈
 Depth	깊이
 How far in from the edge the glass bends the page, and how strongly.	가장자리에서 얼마나 안쪽까지, 얼마나 세게 페이지를 휘게 할지.
@@ -1526,19 +1523,14 @@ Forest	숲
 Muted	차분한
 Vintage	빈티지
 iOS	iOS
-Mornye	Mornye
-Mornye's glass: a clear tinted body, a fine lit rim, iOS colours and an accent of your choice.	Mornye의 유리: 맑게 물든 몸체, 가는 빛 테두리, iOS 색과 고를 수 있는 강조색.
-Material 3 as Mornye draws it: wallpaper colours, rounded symbols and springy motion.	Mornye가 그리는 Material 3: 배경화면 색, 둥근 심볼 아이콘, 스프링 모션.
 Red	빨강
 Teal	청록
 App accent	앱 강조색
-From Mornye (LGPL-3.0), written again from its numbers: a white body that clears as the clarity rises, a gentle lens, a fine lit rim and iOS's grouped colours. Bars take its clear tint, panels and menus its stronger one so their words read.	Mornye(LGPL-3.0)의 수치를 바탕으로 새로 만든 유리입니다. 투명도가 높을수록 맑아지는 흰 몸체, 부드러운 렌즈, 가는 빛 테두리, iOS의 그룹 색을 씁니다. 바는 맑은 틴트를, 패널과 메뉴는 글자가 잘 읽히도록 더 진한 틴트를 씁니다.
 App accent follows the colour set in Colours below.	앱 강조색은 아래 색상에서 정한 색을 따릅니다.
 Clarity	투명도
 Higher shows more of the page and blurs it less. Below 20% the glass is a plain tinted surface.	높을수록 페이지가 더 보이고 덜 흐려집니다. 20% 아래에서는 유리 대신 단색 틴트 면이 됩니다.
 Glass outlines	유리 테두리
 A hairline edge with a lit rim inside it.	가는 외곽선과 그 안쪽의 빛 테두리입니다.
-32 by default, as its panels.	기본값은 32로, Mornye 패널과 같습니다.
 Material colours	Material 색
 Wallpaper colours	배경화면 색
 The theme takes its colours from the wallpaper, as Android does. Off, from the accent below.	Android처럼 배경화면에서 테마 색을 가져옵니다. 끄면 아래 강조색으로 만듭니다.
@@ -1548,7 +1540,6 @@ AMOLED black	AMOLED 검정
 In dark mode, a black page with near-black panels.	다크 모드에서 바탕은 검정, 패널은 거의 검정으로 그립니다.
 Used in dark mode	다크 모드에서 쓰입니다
 Smooth corners	부드러운 모서리
-Mornye's squircle: the corner eases out of the straight edge instead of turning on a circle.	Mornye의 스쿼클: 모서리가 원을 따라 꺾이지 않고 직선에서 부드럽게 이어집니다.
 Speed	속도
 Haptics	햅틱
 Frames	프레임
@@ -1560,9 +1551,6 @@ Everything moves on springs, as on iOS: a motion caught half way turns from wher
 Up to 300%. Higher is quicker; 130% is the default.	최대 300%까지 올릴 수 있습니다. 높을수록 빨라지며, 기본값은 130%입니다.
 A light tick where something snaps, a switch flips or a slider lands on a step. The tablet's own vibration setting still applies.	무언가 제자리에 붙거나, 스위치가 바뀌거나, 슬라이더가 눈금에 닿을 때 가볍게 톡 울립니다. 태블릿의 진동 설정은 그대로 적용됩니다.
 A trace of blur along a popup's fastest moment, so it reads as motion rather than as steps. Off in Light mode, and never drawn on faster screens.	팝업이 가장 빠르게 움직이는 순간에 아주 약한 블러를 넣어, 끊긴 단계가 아니라 움직임으로 보이게 합니다. 가벼운 모드에서는 꺼지고, 더 빠른 화면에서는 그리지 않습니다.
-{0} builds its colours from its own accent, chosen in Glass. The ink below still applies.	{0}는 유리 탭에서 고른 자체 강조색으로 색을 만듭니다. 아래 글자 색은 그대로 적용됩니다.
-iOS's glass as liquid_glass_widgets measured it, with Mornye's colours, continuous corners and pouring menus.	liquid_glass_widgets가 측정한 iOS 유리에, Mornye의 색과 부드러운 모서리, 쏟아지듯 열리는 메뉴를 더했습니다.
-iOS together with Mornye: iOS's glass, with Mornye's colours, its continuous corners and its menus that pour out of their button.	iOS와 Mornye를 합쳤습니다: iOS의 유리에 Mornye의 색, 부드러운 모서리, 버튼에서 쏟아지듯 열리는 메뉴를 씁니다.
 Display	화면
 Interface size	인터페이스 크기
 Everything the app draws, its words included, from 65% to 185%. The page keeps its own zoom.	글자를 포함해 앱이 그리는 모든 것의 크기를 65%에서 185%까지 바꿉니다. 페이지는 자체 확대 배율을 그대로 유지합니다.
@@ -2238,3 +2226,12 @@ Yesterday	어제
 This week	이번 주
 This month	이번 달
 Earlier	그전
+Agent	에이전트
+Clear glass that bends the page at its edge, with menus that pour out of their button.	가장자리에서 페이지를 굴절시키는 맑은 유리입니다. 메뉴는 버튼에서 흘러나옵니다.
+iOS sets its corner, blur, surface, rim and motion in Glass.	iOS의 모서리, 흐림, 표면, 테두리, 움직임은 ‘유리’에서 정합니다.
+Shared by Material and Glassmorphism. iOS keeps its own, in Glass.	Material과 Glassmorphism이 함께 씁니다. iOS는 ‘유리’에서 따로 정합니다.
+Glass optics belong to the iOS style; {0} has none.	유리 광학은 iOS 스타일에만 있습니다. {0}에는 없습니다.
+Use iOS	iOS 쓰기
+The corner eases out of the straight edge instead of turning on a circle.	모서리가 원을 따라 꺾이지 않고 직선에서 부드럽게 이어집니다.
+iOS builds its colours from its own accent, chosen in Glass. The ink below still applies.	iOS는 ‘유리’에서 고른 강조색으로 색을 만듭니다. 아래 글자색은 그대로 적용됩니다.
+New design	새 디자인

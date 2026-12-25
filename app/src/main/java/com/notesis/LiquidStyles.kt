@@ -32,33 +32,7 @@ import com.kyant.backdrop.highlight.Highlight
 import org.json.JSONObject
 
 /**
- * Which recipe Liquid glass is drawn with, each taken from where it comes from:
- *
- * - [NOTESIS] is this app's own glass, tuned in the settings above it.
- * - [IOS] is the iOS material as liquid_glass_widgets (MIT) measured it
- *   against the native control - its iOS 27 regular presets - drawn through
- *   a lens with its paraxial rim, with its springs for the press, the
- *   selection and the menus (see [IosGlass]).
- * - [MORNYE] is the glass of the Mornye music player (LGPL-3.0): its tint,
- *   clarity, rim and press, written again here from its numbers rather than
- *   copied (see [MornyeGlass]). It brings its own iOS palette and accent.
- *
- * Saved by [name]. Kyant0's and QWEA0's recipes were here until 0.90.10; a
- * setting saved with either comes back as [NOTESIS].
- */
-enum class LiquidStyle(val label: String, val blurb: String) {
-    NOTESIS("Liquid glass", "A lens that bends the page. The selection glides after your fingertip."),
-    IOS("iOS", "iOS's glass as liquid_glass_widgets measured it, with Mornye's colours, continuous corners and pouring menus."),
-    MORNYE("Mornye", "Mornye's glass: a clear tinted body, a fine lit rim, iOS colours and an accent of your choice."),
-    ;
-
-    companion object {
-        fun fromName(name: String?): LiquidStyle = entries.firstOrNull { it.name == name } ?: NOTESIS
-    }
-}
-
-/**
- * Whether a recipe's own motion is used - on, the project's; off, this app's
+ * Whether the iOS look's own motion is used - on, the project's; off, this app's
  * as it always was: [press] how a button answers a finger, [slide] how the
  * toolbar's selection travels between tools, [open] how a menu or panel
  * comes out of the button that opened it and goes back into it.
@@ -139,9 +113,9 @@ data class IosGlass(
     val sideShade: Float = 0.8f,
     /** How far round the edge the light and the shade spread: 0 a narrow patch, 1 most of the way. */
     val rimSpread: Float = 0.45f,
-    /** The colour its theme is built from, as Mornye's: iOS's own blue unless chosen. */
-    val accent: MornyeAccent = MornyeAccent.BLUE,
-    /** Mornye's continuous corners (see [MornyeSquircleShape]) rather than round ones. */
+    /** The colour its theme is built from, iOS's own blue unless chosen. */
+    val accent: IosAccent = IosAccent.BLUE,
+    /** Continuous corners (see [ContinuousCornerShape]) rather than round ones. */
     val smoothCorners: Boolean = true,
     val motion: ProjectMotion = ProjectMotion(),
     /** Which parts of the glass are drawn at all; see [IosParts]. */
@@ -220,7 +194,7 @@ data class IosGlass(
                 rimAllRound = json.optBoolean("rimAllRound", d.rimAllRound),
                 sideShade = json.f("sideShade", d.sideShade, SIDE_SHADE_RANGE),
                 rimSpread = json.f("rimSpread", d.rimSpread, 0f..1f),
-                accent = MornyeAccent.fromName(json.optString("accent", d.accent.name)),
+                accent = IosAccent.fromName(json.optString("accent", d.accent.name)),
                 smoothCorners = json.optBoolean("smoothCorners", d.smoothCorners),
                 motion = ProjectMotion.fromJson(json.optJSONObject("motion")),
                 parts = IosParts.fromJson(json.optJSONObject("parts")),
@@ -303,57 +277,21 @@ data class IosParts(
  * and that part has been switched off in its [IosParts].
  */
 internal fun SkinSettings.iosPartOn(skin: Skin, part: (IosParts) -> Boolean): Boolean =
-    skin != Skin.LIQUID_GLASS || liquidStyle != LiquidStyle.IOS || part(ios.parts)
-
-/** The corner Liquid glass's chrome takes under the recipe in use. */
-val SkinSettings.glassCorner: Float
-    get() = when (liquidStyle) {
-        LiquidStyle.NOTESIS -> corner
-        LiquidStyle.IOS -> ios.corner
-        LiquidStyle.MORNYE -> mornye.corner
-    }
-
-/** The recipe's motion switches; null for this app's own glass, which has only its own. */
-val SkinSettings.projectMotion: ProjectMotion?
-    get() = when (liquidStyle) {
-        LiquidStyle.NOTESIS -> null
-        LiquidStyle.IOS -> ios.motion
-        LiquidStyle.MORNYE -> mornye.motion
-    }
-
-/** Sets [SkinSettings.liquidStyle] and keeps it; provided where the settings live. */
-val LocalLiquidStyleChange = staticCompositionLocalOf<(LiquidStyle) -> Unit> { {} }
-
-/**
- * One of the looks a picker offers: a skin, and for Liquid glass which recipe.
- * Five in all - Material, Glassmorphism and Liquid glass's three.
- */
-data class Look(val skin: Skin, val style: LiquidStyle = LiquidStyle.NOTESIS) {
-    val label: String get() = if (skin == Skin.LIQUID_GLASS) style.label else skin.label
-    val blurb: String get() = if (skin == Skin.LIQUID_GLASS) style.blurb else skin.blurb
-
-    companion object {
-        val all: List<Look> = Skin.entries.flatMap { skin ->
-            if (skin == Skin.LIQUID_GLASS) LiquidStyle.entries.map { Look(skin, it) } else listOf(Look(skin))
-        }
-    }
-}
+    skin != Skin.LIQUID_GLASS || part(ios.parts)
 
 /** Below this, a pane is a button and takes the button's recipe, where there is one. */
 private val BUTTON_SIZE = 64.dp
 
 /**
- * The glass of [style] (not [LiquidStyle.NOTESIS]) on [shape], over
- * [backdrop]. [panel] is a surface with text on it - a menu, a panel, a
- * dialog - rather than a bar; anything under [BUTTON_SIZE] is a button
- * whatever it is called. [shadows] is the app's switch; [rim] whether the
- * edge is lit at all; [amount] fades the whole effect in, as the lens does
- * while a pane morphs. Only called where the lens may run (API 33 and up,
- * effects allowed).
+ * iOS's glass on [shape], over [backdrop]. [panel] is a surface with text on
+ * it - a menu, a panel, a dialog - rather than a bar; anything under
+ * [BUTTON_SIZE] is a button whatever it is called. [shadows] is the app's
+ * switch; [rim] whether the edge is lit at all; [amount] fades the whole
+ * effect in, as the lens does while a pane morphs. Only called where the lens
+ * may run (API 33 and up, effects allowed).
  */
 @Composable
 internal fun Modifier.styledLiquidGlass(
-    style: LiquidStyle,
     settings: SkinSettings,
     shape: Shape,
     backdrop: Backdrop,
@@ -363,12 +301,8 @@ internal fun Modifier.styledLiquidGlass(
     rim: Boolean = true,
     fullResolution: Boolean = false,
     amount: Float = 1f,
-): Modifier = when (style) {
-    LiquidStyle.IOS -> iosGlass(settings.ios, if (settings.ios.smoothCorners) mornyeSquircle(shape) else shape,
-        backdrop, panel, dark, shadows, rim, fullResolution, amount)
-    LiquidStyle.MORNYE -> mornyeGlass(settings.mornye, shape, backdrop, panel, dark, shadows, rim, amount)
-    LiquidStyle.NOTESIS -> this
-}
+): Modifier = iosGlass(settings.ios, if (settings.ios.smoothCorners) continuousCorners(shape) else shape,
+    backdrop, panel, dark, shadows, rim, fullResolution, amount)
 
 /** The power the rim's light and shade fall off with round the edge: a narrow patch at 0, most of the edge at 1. */
 internal fun rimLobePower(spread: Float): Float = 8f + (1.2f - 8f) * spread.coerceIn(0f, 1f)

@@ -54,24 +54,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
-internal const val PAGE_SIDEBAR_DEFAULT_DP = 340f
-internal const val PAGE_SIDEBAR_MIN_DP = 240f
-internal const val PAGE_SIDEBAR_MAX_DP = 720f
-
 /** How many pages the page panel's grid puts on a row. */
 internal val PAGE_GRID_COLUMNS = 2..5
-
-/**
- * The page panel's width for a [requested] width in a window [screen] wide,
- * both in dp. Fill small windows. Keep part of the page visible in a wide
- * window.
- */
-internal fun pageSidebarWidth(requested: Float, screen: Float): Float {
-    if (screen < SETTINGS_SIDEBAR_FULL_BELOW_DP) return screen
-    val ceiling = minOf(PAGE_SIDEBAR_MAX_DP, screen * 0.75f).coerceAtLeast(PAGE_SIDEBAR_MIN_DP)
-    val wanted = if (requested.isFinite()) requested else PAGE_SIDEBAR_DEFAULT_DP
-    return wanted.coerceIn(PAGE_SIDEBAR_MIN_DP, ceiling)
-}
 
 /**
  * Where on its page a strip of tape is, in words: "Top left", "Middle",

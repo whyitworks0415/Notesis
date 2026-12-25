@@ -36,7 +36,7 @@ class MaterialMotionTest {
         assertEquals(1, materialPageDirection(1, 2))
         assertEquals(-1, materialPageDirection(3, 1))
         assertEquals(1, materialPageDirection(2, 2))
-        assertTrue(MaterialMotion.PRESS < MaterialMotion.RELEASE)
+        assertTrue(MaterialMotion.PRESS < MaterialMotion.EFFECTS)
         assertTrue(MaterialMotion.EXIT < MaterialMotion.CONTAINER)
     }
 }

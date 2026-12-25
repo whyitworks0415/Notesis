@@ -796,12 +796,13 @@ internal fun LayerPanel(view: InkCanvasView, onClose: () -> Unit, modifier: Modi
     }
 
     // The same panel as settings, the pages and the agent: its header, its edge to drag, its way in.
-    var width by remember { mutableFloatStateOf(PAGE_SIDEBAR_MIN_DP + 80f) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val store = remember { PenStore(context) }
     SettingsSidebarFrame(
         title = "Layers", canGoBack = false, onBack = {}, onClose = onClose,
-        widthDp = width, onWidthChange = { width = it }, modifier = modifier, appear = appear,
+        widthDp = SidePanel.width(store), onWidthChange = { SidePanel.keepWidth(store, it) }, modifier = modifier, appear = appear,
         closeLabel = "Close layers", resizeLabel = "Resize the layer panel",
-        widthRule = ::pageSidebarWidth, minDp = PAGE_SIDEBAR_MIN_DP,
+        slot = SideSheetSlot.LAYERS,
         actions = {
             AppIconButton(
                 onClick = {

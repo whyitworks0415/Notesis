@@ -1,5 +1,7 @@
 package com.notesis
 
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -119,20 +121,23 @@ internal fun GlassMenuItem(
     trailingIcon: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
 ) {
+    val contact = remember { MutableInteractionSource() }
     Row(
         modifier
             .fillMaxWidth()
             .heightIn(min = 44.dp)
+            .contactMotion(contact, enabled)
             .padding(horizontal = GLASS_MENU_INSET)
             .clip(RoundedCornerShape(Ui.concentric(Ui.Corner.card, GLASS_MENU_INSET)))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(contact, LocalIndication.current, enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp)
             .alpha(if (enabled) 1f else 0.4f),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
             if (leadingIcon != null) {
-                Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) { leadingIcon() }
+                Box(Modifier.width(24.dp).contactMotion(contact, enabled, reach = ContactMotion.ICON),
+                    contentAlignment = Alignment.Center) { leadingIcon() }
                 Spacer(Modifier.width(12.dp))
             }
             Box(Modifier.weight(1f)) {

@@ -378,10 +378,12 @@ internal fun LibraryFilterBar(selected: Int, onSelect: (Int) -> Unit, modifier: 
             items.forEachIndexed { index, (label, icon) ->
                 val on = index == chosen
                 val ink = if (on) scheme.primary else scheme.onSurface
+                val contact = remember { MutableInteractionSource() }
                 Column(
                     Modifier
+                        .contactMotion(contact, reach = 1.6f)
                         .semantics { this.selected = on }
-                        .clickable(role = Role.Tab, interactionSource = remember { MutableInteractionSource() },
+                        .clickable(role = Role.Tab, interactionSource = contact,
                             indication = null) { onSelect(index) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(Ui.Space.hair, Alignment.CenterVertically),
@@ -423,16 +425,51 @@ internal fun FolderTile(
     onColour: () -> Unit = {},
     /** The line under the name, where a note has its date: what kind of folder it is. */
     subtitle: String = "Folder",
+    /** The new library's: a low card, its mark beside its name, so folders are a line of places and the notes get the room. */
+    low: Boolean = false,
 ) {
-    var menu by remember(name) { mutableStateOf(false) }
     val primary = if (tint != 0) Color(tint) else MaterialTheme.colorScheme.primary
     val picture = rememberFileBitmap(thumbnail, 480)
     val press by animateFloatAsState(if (selected) 0.95f else 1f, Ui.Motion.spring(), label = "folderSelected")
+    val contact = remember { MutableInteractionSource() }
+    if (low) {
+        Row(
+            modifier
+                .graphicsLayer { scaleX = press; scaleY = press }
+                .contactMotion(contact)
+                .fillMaxWidth()
+                .heightIn(min = 68.dp)
+                .clip(Ui.Shape.card)
+                .background(libraryCard())
+                .border(if (selected) 2.5.dp else 0.75.dp,
+                    if (selected) primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), Ui.Shape.card)
+                .clickable(contact, androidx.compose.foundation.LocalIndication.current, onClick = onOpen)
+                .padding(start = Ui.Space.m),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(Ui.Size.touchCompact).contactMotion(contact, reach = ContactMotion.ICON).clip(Ui.Shape.chip)
+                .background(primary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                if (picture != null) androidx.compose.foundation.Image(picture.asImageBitmap(), contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.matchParentSize())
+                else Icon(Reicons.Folder, contentDescription = null, tint = primary, modifier = Modifier.size(Ui.Icon.regular))
+            }
+            Column(Modifier.weight(1f).padding(start = Ui.Space.m)) {
+                Text(name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(countNoun(count, "note"), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (selectionMode) SelectionMark(selected, Modifier.padding(end = Ui.Space.m))
+            else FolderTileMenu(name, thumbnail != null, onRename, onColour, onThumbnail, onClearThumbnail, onDelete)
+        }
+        return
+    }
     // A plain card, as the notes beside it are: no shadow under it.
     Box(
         modifier
             // No offscreen layer of its own, as on note cards.
             .graphicsLayer { scaleX = press; scaleY = press }
+            .contactMotion(contact)
             .background(MaterialTheme.colorScheme.surfaceContainerLowest, Ui.Shape.card)
             .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), Ui.Shape.card)
             .clip(Ui.Shape.card)
@@ -441,7 +478,7 @@ internal fun FolderTile(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onOpen)
+                .clickable(contact, androidx.compose.foundation.LocalIndication.current, onClick = onOpen)
                 .padding(start = LIBRARY_CARD_INSET, end = LIBRARY_CARD_INSET, top = LIBRARY_CARD_INSET),
         ) {
             // The same corner as the card round it, as a note's page has.
@@ -488,39 +525,50 @@ internal fun FolderTile(
                     Text(subtitle, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (!selectionMode) Box {
-                    IconButton(onClick = { menu = true }) {
-                        Icon(Reicons.MoreVert, contentDescription = "Folder options for $name",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    GlassMenu(menu, onDismissRequest = { menu = false }) {
-                        GlassMenuItem(
-                            text = { Text("Rename folder") },
-                            leadingIcon = { Icon(Reicons.Edit, contentDescription = null) },
-                            onClick = { menu = false; onRename() },
-                        )
-                        GlassMenuItem(
-                            text = { Text("Folder colour") },
-                            leadingIcon = { Icon(Reicons.Palette, contentDescription = null) },
-                            onClick = { menu = false; onColour() },
-                        )
-                        GlassMenuItem(
-                            text = { Text("Set thumbnail") },
-                            leadingIcon = { Icon(Reicons.Image, contentDescription = null) },
-                            onClick = { menu = false; onThumbnail() },
-                        )
-                        if (thumbnail != null) GlassMenuItem(
-                            text = { Text("Remove thumbnail") },
-                            onClick = { menu = false; onClearThumbnail() },
-                        )
-                        GlassMenuItem(
-                            text = { Text("Delete folder") },
-                            leadingIcon = { Icon(Reicons.Delete, contentDescription = null) },
-                            onClick = { menu = false; onDelete() },
-                        )
-                    }
-                } else Spacer(Modifier.height(48.dp))
+                if (!selectionMode) FolderTileMenu(name, thumbnail != null, onRename, onColour, onThumbnail, onClearThumbnail, onDelete)
+                else Spacer(Modifier.height(48.dp))
             }
+        }
+    }
+}
+
+/** A folder's ⋮: what can be done with it. */
+@Composable
+private fun FolderTileMenu(
+    name: String, hasThumbnail: Boolean, onRename: () -> Unit, onColour: () -> Unit,
+    onThumbnail: () -> Unit, onClearThumbnail: () -> Unit, onDelete: () -> Unit,
+) {
+    var menu by remember(name) { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { menu = true }) {
+            Icon(Reicons.MoreVert, contentDescription = "Folder options for $name",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        GlassMenu(menu, onDismissRequest = { menu = false }) {
+            GlassMenuItem(
+                text = { Text("Rename folder") },
+                leadingIcon = { Icon(Reicons.Edit, contentDescription = null) },
+                onClick = { menu = false; onRename() },
+            )
+            GlassMenuItem(
+                text = { Text("Folder colour") },
+                leadingIcon = { Icon(Reicons.Palette, contentDescription = null) },
+                onClick = { menu = false; onColour() },
+            )
+            GlassMenuItem(
+                text = { Text("Set thumbnail") },
+                leadingIcon = { Icon(Reicons.Image, contentDescription = null) },
+                onClick = { menu = false; onThumbnail() },
+            )
+            if (hasThumbnail) GlassMenuItem(
+                text = { Text("Remove thumbnail") },
+                onClick = { menu = false; onClearThumbnail() },
+            )
+            GlassMenuItem(
+                text = { Text("Delete folder") },
+                leadingIcon = { Icon(Reicons.Delete, contentDescription = null) },
+                onClick = { menu = false; onDelete() },
+            )
         }
     }
 }
@@ -545,11 +593,13 @@ internal fun SelectionMark(selected: Boolean, modifier: Modifier = Modifier) {
 /** One action on the bar shown while selecting: an icon over a short word. */
 @Composable
 internal fun SelectionAction(icon: ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val contact = remember { MutableInteractionSource() }
     val tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
     Column(
         Modifier
+            .contactMotion(contact, enabled)
             .clip(Ui.Shape.control)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(contact, androidx.compose.foundation.LocalIndication.current, enabled = enabled, onClick = onClick)
             .widthIn(min = 60.dp)
             .padding(horizontal = Ui.Space.s, vertical = Ui.Space.xs),
         horizontalAlignment = Alignment.CenterHorizontally,

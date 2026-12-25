@@ -126,7 +126,7 @@ internal fun liquidGlassPosition(x: Float, width: Float, count: Int, rtl: Boolea
     return if (rtl) count - 1 - visual else visual
 }
 
-/** MornyeTabBar port: frosted capsule, flat resting pill, raised travelling
+/** Frosted capsule, flat resting pill, raised travelling
  * lens. The capsule and icon shells share one optical capture.
  * MIT source and licenses: assets/liquidGlass/upstream.
  */
@@ -136,7 +136,7 @@ fun LiquidGlassBar(
     modifier: Modifier = Modifier,
     showLabels: Boolean = true, compact: Boolean = false,
     /** The capsule's own radius; the resting pill inside it is concentric with it. */
-    corner: Dp = LocalSkinSettings.current.glassCorner.dp,
+    corner: Dp = LocalSkinSettings.current.ios.corner.dp,
     surface: GlassBarSurface = GlassBarSurface.FROST,
     /**
      * Down the side instead of across: the same capsule, pill and lens on
@@ -172,10 +172,9 @@ fun LiquidGlassBar(
     val latestSelected by rememberUpdatedState(selected)
     // On a surface it does not own, a lens keeps to the strip's own height.
     val contained = lift && surface == GlassBarSurface.NONE
-    // Under a recipe whose slide is switched on, its springs; otherwise this app's.
+    // The iOS look's springs where its slide is switched on; otherwise the app's.
     val slide = if (LocalSkin.current == Skin.LIQUID_GLASS) look.slideProfile() else null
-    val slideKey = look.liquidStyle to (slide != null)
-    val motion = remember(items.size, rtl, lift, slideKey) {
+    val motion = remember(items.size, rtl, lift, slide != null) {
         LiquidGlassMotion((selected ?: 0).toFloat(), lifts = lift, profile = slide)
     }
     var wake by remember(motion) { mutableIntStateOf(0) }
@@ -311,7 +310,7 @@ fun LiquidGlassBar(
                     // Under the glass a tool shows its own colour only. The
                     // pen's ink colour no longer spills onto tools that have
                     // none, so the ball itself never looks recoloured.
-                    val color = if (colored) item.color ?: scheme.primary else scheme.onSurface
+                    val color = if (colored) item.color?.let { inkOnChrome(it, scheme) } ?: scheme.primary else scheme.onSurface
                     var hit = base
                     if (!colored) hit = hit.semantics { this.selected = selected == index; contentDescription = item.label }
                         .clickable(role = Role.Tab, interactionSource = remember { MutableInteractionSource() }, indication = null) { choose(index) }

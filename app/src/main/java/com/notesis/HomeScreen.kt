@@ -982,7 +982,7 @@ internal fun HomeScreen(
                         if ((folder.isNotBlank() || smartOpen != null) && !selectionMode) {
                             Box(Modifier.size(button), contentAlignment = Alignment.Center) {
                                 Box(Modifier.matchParentSize().skinMaterial(CircleShape))
-                                IconButton(onClick = { if (smartOpen != null) smartOpen = null else folder = folderParent(folder) }) {
+                                LiveIconButton(onClick = { if (smartOpen != null) smartOpen = null else folder = folderParent(folder) }) {
                                     Icon(Reicons.ArrowBack, contentDescription = "Back")
                                 }
                             }
@@ -1011,11 +1011,11 @@ internal fun HomeScreen(
                                     if (selectionMode) {
                                         TextButton(onClick = { clearSelection() }) { Text("Done", maxLines = 1) }
                                     } else {
-                                        IconButton(onClick = { selectionMode = true }) {
+                                        LiveIconButton(onClick = { selectionMode = true }) {
                                             Icon(Reicons.CheckBox, contentDescription = "Select")
                                         }
                                         Box {
-                                            IconButton(onClick = { sortMenu = true }) {
+                                            LiveIconButton(onClick = { sortMenu = true }) {
                                                 Icon(LibraryIcons.Sort, contentDescription = "Sort")
                                             }
                                             GlassMenu(sortMenu, onDismissRequest = { sortMenu = false }) {
@@ -1040,7 +1040,7 @@ internal fun HomeScreen(
                                         }
                                         // A phone keeps the bar to what is used most; the rest is in the menu.
                                         if (!narrowLibrary) {
-                                            IconButton(onClick = { creatingFolder = true }) {
+                                            LiveIconButton(onClick = { creatingFolder = true }) {
                                                 Icon(Reicons.Folder, contentDescription = "New folder")
                                             }
                                             ToolsMenuButton()
@@ -1307,6 +1307,8 @@ internal fun HomeScreen(
         val visibleNotes = (if (notesHidden) emptyList() else inkShown) + (if (markdownHidden) emptyList() else mdShown)
         val side = librarySide
         val homeCandidate = DesignChoices.of(DesignArea.HOME)
+        val fresh = homeCandidate == DesignVariant.FRESH
+        val board = remember(notes, opened) { boardNotes(notes, opened, NoteMeta::id, NoteMeta::modified) }
         LazyVerticalGrid(
             state = gridState,
             // The library stops at its ends: no stretch, no bounce, as asked.
@@ -1317,6 +1319,7 @@ internal fun HomeScreen(
             columns = GridCells.Adaptive(minSize = when (homeCandidate) {
                 DesignVariant.B -> 300.dp
                 DesignVariant.D -> 228.dp
+                DesignVariant.FRESH -> if (narrowLibrary) 156.dp else 196.dp
                 else -> if (narrowLibrary) 148.dp else 176.dp
             }),
             // The bar's height is padding inside the list rather than
@@ -1332,7 +1335,7 @@ internal fun HomeScreen(
                 bottom = padding.calculateBottomPadding() + 96.dp,
             ),
             horizontalArrangement = Arrangement.spacedBy(Ui.Space.m),
-            verticalArrangement = Arrangement.spacedBy(Ui.Space.m),
+            verticalArrangement = Arrangement.spacedBy(if (fresh) Ui.Space.l else Ui.Space.m),
             // No motion blur on the library: a blur over the whole grid is the
             // whole screen drawn offscreen and blurred on every frame of a fling.
             modifier = Modifier.fillMaxSize().folderZoom(folderZoom, { folderZoomFrom }, { libraryTiles.origin }).dragToSelect(
@@ -1376,6 +1379,18 @@ internal fun HomeScreen(
                     }
                 }
             }
+            // The new design: what was being written, before anything else.
+            if (fresh && results == null && folder.isBlank() && smartOpen == null &&
+                tagFilter == null && !selectionMode && libraryFilter == LIBRARY_ALL && board.isNotEmpty()) {
+                item(key = "board", span = { GridItemSpan(maxLineSpan) }, contentType = "board") {
+                    ContinueBoard(board, remember(board) { System.currentTimeMillis() }, homeStore::lastPage,
+                        onOpen = { note, page ->
+                            NoteFlights.tapped(note.id, page,
+                                if (note.locked) null else FileBitmaps.newestCached(note.thumbnail, NOTE_CARD_PICTURE_PX))
+                            onOpen(note)
+                        }, modifier = itemMotion())
+                }
+            }
             // Folders sit above the notes rather than among them: they
             // are a place, not another note.
             if (foldersHere) {
@@ -1392,6 +1407,7 @@ internal fun HomeScreen(
                     val look = remember(name, folderLooks) { homeStore.folderLook(context, name) }
                     FolderTile(
                         name = folderLeaf(name),
+                        low = fresh,
                         count = folderCounts[name] ?: 0,
                         tint = look.color,
                         thumbnail = look.thumbnail,
@@ -1421,6 +1437,7 @@ internal fun HomeScreen(
                         count = remember(notes, smart) { notes.count { smart.matches(it, now, opened) } },
                         tint = SMART_FOLDER_TINT,
                         subtitle = "Smart folder",
+                        low = fresh,
                         selected = false,
                         selectionMode = false,
                         onOpen = { if (!selectionMode) smartOpen = smart },
@@ -1511,6 +1528,7 @@ internal fun HomeScreen(
                     .then(if (shelf) Modifier else Modifier.libraryTile(libraryTiles, note.id))) {
                 NoteCard(
                     note = note,
+                    bare = fresh,
                     selected = note.id in selectedIds,
                     selectionMode = selectionMode,
                     hasCustomThumbnail = note.thumbnail?.name == NoteStore.CUSTOM_THUMB,
@@ -1798,7 +1816,12 @@ internal fun HomeScreen(
                 .padding(start = 88.dp, end = 88.dp, bottom = Ui.Space.l),
         )
     }
-    ClockOverlay()
+    // The new library starts with cards where the button waits on a page; here it waits at the foot, across from New note.
+    ClockOverlay(restAbove = when {
+        DesignChoices.of(DesignArea.HOME) != DesignVariant.FRESH -> null
+        isPhone -> 84.dp
+        else -> 0.dp
+    }, restAtEnd = isPhone)
     when (onboarding) {
         OnboardingStep.WELCOME -> WelcomeOverlay(
             target = { coachTargets.bounds[CoachTarget.GUIDE] },
@@ -2254,6 +2277,8 @@ internal fun NoteCard(
     onMoveFavorite: ((Int) -> Unit)? = null,
     /** A Markdown note's words, read off the main thread, to show on the card until it has a picture of its own. */
     markdownSource: (() -> String?)? = null,
+    /** The new library's: the page itself is the card, its name under it on the ground, with no box round the two. */
+    bare: Boolean = false,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val markdown by produceState<MdPreview?>(null, note.id, note.modified, markdownSource != null) {
@@ -2267,23 +2292,27 @@ internal fun NoteCard(
     val cardShape = Ui.Shape.card
     // A selected card sits back a little inside its ring, as Photos marks a pick.
     val sink by androidx.compose.animation.core.animateFloatAsState(if (selected) 0.95f else 1f, Ui.Motion.spring(), label = "cardSelected")
+    val contact = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Card(
+        interactionSource = contact,
         modifier = Modifier
             // No offscreen layer per card: each one was a texture to allocate
             // and fill as the card scrolled in, a stall on every new row, for
             // a rim and a picture the GPU draws again for almost nothing.
             .graphicsLayer { scaleX = sink; scaleY = sink }
-            .then(if (selected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, cardShape)
+            .contactMotion(contact)
+            .then(if (bare) Modifier else if (selected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, cardShape)
                 else Modifier.border(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), cardShape)),
         onClick = onOpen,
         shape = cardShape,
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        elevation = if (bare) CardDefaults.cardElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp, 0.dp) else CardDefaults.cardElevation(defaultElevation = 1.dp),
+        colors = CardDefaults.cardColors(containerColor = if (bare) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLowest,
             contentColor = MaterialTheme.colorScheme.onSurface),
     ) {
         // The page sits inset in the card, rounded as the card is, with the
         // name and date under it.
-        Column(Modifier.padding(start = NOTE_CARD_INSET, end = NOTE_CARD_INSET, top = NOTE_CARD_INSET)) {
+        val inset = if (bare) 0.dp else NOTE_CARD_INSET
+        Column(Modifier.padding(start = inset, end = inset, top = inset)) {
             // The page's corner the card's own: inset by a concentric radius it read
             // as a square set into a round card, the two curves too far apart.
             val paper = Ui.Shape.card
@@ -2292,9 +2321,9 @@ internal fun NoteCard(
                     .fillMaxWidth()
                     .aspectRatio(0.75f)
                     .clip(paper)
-                    .background(HomeLooks.look.colors(isDarkTheme())?.paper
-                        ?: if (isDarkTheme()) MaterialTheme.colorScheme.surfaceContainerHigh else Color(0xFFFDFCF8))
-                    .border(Dp.Hairline, MaterialTheme.colorScheme.outlineVariant, paper),
+                    .background(notePaper())
+                    .then(if (bare && selected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, paper)
+                        else Modifier.border(if (bare) 0.75.dp else Dp.Hairline, MaterialTheme.colorScheme.outlineVariant, paper)),
                 contentAlignment = Alignment.Center,
             ) {
                 val words = markdown
@@ -2585,16 +2614,10 @@ internal fun GlassFab(
 ) {
     val side = if (small) 42.dp else 56.dp
     val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by androidx.compose.animation.core.animateFloatAsState(
-        if (pressed) 0.92f else 1f,
-        Ui.Motion.spring(0.65f),
-        label = "iosFabScale",
-    )
     Box(
         modifier = modifier
             .size(side)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .contactMotion(interaction, reach = 1.4f)
             .skinMaterial(CircleShape, panel = false, role = ChromeRole.BUTTON)
             .clickable(interactionSource = interaction, indication = null, onClickLabel = contentDescription, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -2605,6 +2628,13 @@ internal fun GlassFab(
             modifier = Modifier.size(if (small) 20.dp else 26.dp).graphicsLayer { rotationZ = iconRotation },
         )
     }
+}
+
+/** An icon button of the library's bar, answering the pen and the finger as every control does. */
+@Composable
+private fun LiveIconButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+    val contact = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    IconButton(onClick = onClick, interactionSource = contact, modifier = Modifier.contactMotion(contact, reach = 1.6f), content = content)
 }
 
 internal class DialOption(val label: String, val icon: ImageVector, val onClick: () -> Unit)

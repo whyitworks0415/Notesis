@@ -28,10 +28,9 @@ class IosPartsTest {
 
     @Test fun `a part switched off only matters under iOS`() {
         val off = IosGlass(parts = IosParts(buttonGlass = false))
-        val ios = SkinSettings(liquidStyle = LiquidStyle.IOS, ios = off)
+        val ios = SkinSettings(ios = off)
         assertFalse(ios.iosPartOn(Skin.LIQUID_GLASS) { it.buttonGlass })
         assertTrue(ios.iosPartOn(Skin.MATERIAL) { it.buttonGlass })
-        assertTrue(ios.copy(liquidStyle = LiquidStyle.MORNYE).iosPartOn(Skin.LIQUID_GLASS) { it.buttonGlass })
     }
 
     @Test fun `the glass takes new ink as the setting says`() {

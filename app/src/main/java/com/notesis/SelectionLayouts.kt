@@ -63,7 +63,7 @@ internal fun LassoActionsCandidate(
     val rest = acts.filter { !it.danger }
     when (variant) {
         // A: a dark capsule of icons with their names under them.
-        DesignVariant.A, DesignVariant.CURRENT -> Surface(modifier, shape = Ui.Shape.sheet, color = scheme.inverseSurface,
+        DesignVariant.A, DesignVariant.CURRENT, DesignVariant.FRESH -> Surface(modifier, shape = Ui.Shape.sheet, color = scheme.inverseSurface,
             contentColor = scheme.inverseOnSurface, shadowElevation = 6.dp) {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Ui.Space.s, vertical = Ui.Space.xs),
                 verticalAlignment = Alignment.CenterVertically) {

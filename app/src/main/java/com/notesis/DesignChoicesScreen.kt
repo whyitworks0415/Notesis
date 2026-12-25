@@ -26,7 +26,7 @@ internal fun DesignChoicesGroup() {
             Text(area.nameOf(chosen), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Ui.Space.s)) {
-                DesignVariant.entries.forEach { variant ->
+                area.offered.forEach { variant ->
                     SettingsChoiceChip(selected = chosen == variant, onClick = { DesignChoices.set(context, area, variant) },
                         label = variant.letter)
                 }

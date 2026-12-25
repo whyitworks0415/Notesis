@@ -48,6 +48,20 @@ class DesignChoicesTest {
     }
 
     @Test
+    fun `a part drawn anew opens in the new design, and keeps a layout picked before`() {
+        assertEquals(DesignVariant.FRESH, savedVariant(DesignArea.HOME, null, null))
+        // The old default, saved or not, was not a choice against the new one.
+        assertEquals(DesignVariant.FRESH, savedVariant(DesignArea.HOME, null, "CURRENT"))
+        assertEquals(DesignVariant.B, savedVariant(DesignArea.HOME, null, "B"))
+        // Chosen since, "as it was" stays as it was.
+        assertEquals(DesignVariant.CURRENT, savedVariant(DesignArea.HOME, "CURRENT", "B"))
+        assertEquals(DesignVariant.CURRENT, savedVariant(DesignArea.SETTINGS, null, null))
+        assertFalse(DesignVariant.FRESH in DesignArea.SETTINGS.offered)
+        assertEquals(DesignVariant.CURRENT, savedVariant(DesignArea.SETTINGS, "FRESH", null))
+        assertEquals(DesignArea.HOME.offered.size, DesignArea.HOME.offered.toSet().size)
+    }
+
+    @Test
     fun `a note falls under the day it last changed`() {
         val utc = java.util.TimeZone.getTimeZone("UTC")
         val day = 86_400_000L

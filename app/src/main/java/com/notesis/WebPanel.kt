@@ -395,9 +395,16 @@ internal fun WebPanel(
                     Box(Modifier.size(width = 32.dp, height = 4.dp).clip(CircleShape).background(onHeader.copy(alpha = 0.45f)))
                 }
             }
+            // Beside the note it is a part of the side panel, under the same tabs;
+            // clear of the edge's handle, as the other parts' tabs are.
+            else if (insets) SidePanelTabs(SideSheetSlot.WEB, Modifier.padding(start = 24.dp), ink = onHeader)
             // The same buttons as the note's bar, and the same search field
             // as the library's; the less used ones folded behind one button.
             var more by remember { mutableStateOf(false) }
+            BoxWithConstraints {
+            // As narrow as the side panel's other tabs, the address needs the
+            // room more than Reload does, which goes into the menu.
+            val narrow = maxWidth < WEB_BAR_ROOMY
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -406,14 +413,16 @@ internal fun WebPanel(
             ) {
                 AppIconButton(onClick = { web?.let { if (it.canGoBack()) it.goBack() } }, icon = AppIcons.back,
                     contentDescription = "Back")
-                AppIconButton(onClick = { web?.reload() }, icon = Reicons.Refresh,
+                if (!narrow) AppIconButton(onClick = { web?.reload() }, icon = Reicons.Refresh,
                     contentDescription = "Reload")
                 OutlinedTextField(
                     value = address,
                     onValueChange = { address = it },
                     singleLine = true,
                     placeholder = { Text("Address or search") },
-                    leadingIcon = { Icon(Reicons.Search, contentDescription = null) },
+                    leadingIcon = if (narrow) null else {
+                        { Icon(Reicons.Search, contentDescription = null) }
+                    },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { web?.loadUrl(asUrl(address)) }),
                     colors = fieldColors,
@@ -433,6 +442,11 @@ internal fun WebPanel(
                         // A logged error shows on the button that hides the log.
                         tint = if (log.isEmpty()) null else MaterialTheme.colorScheme.error)
                     DropdownMenu(more, onDismissRequest = { more = false }) {
+                        if (narrow) DropdownMenuItem(
+                            text = { Text("Reload") },
+                            leadingIcon = { Icon(Reicons.Refresh, contentDescription = null) },
+                            onClick = { more = false; web?.reload() },
+                        )
                         if (onAttachNote != null) DropdownMenuItem(
                             text = { Text("Send pages to the chat…") },
                             leadingIcon = { Icon(Reicons.PictureAsPdf, contentDescription = null) },
@@ -472,6 +486,7 @@ internal fun WebPanel(
                 }
                 AppIconButton(onClick = { web?.clearFocus(); keyboard?.hide(); onClose() }, icon = AppIcons.close,
                     contentDescription = "Close")
+            }
             }
             // Which chat, picked here as the pen's options are picked: the
             // same chips, one tap to change.
@@ -566,6 +581,9 @@ internal fun WebPanel(
         }
     }
 }
+
+/** From this width the web bar has room for every button beside its address. */
+private val WEB_BAR_ROOMY = 440.dp
 
 /** The web bar's ground: the page's top colours, left to right under it. */
 private fun Modifier.webBarColors(stops: List<Color>): Modifier = drawBehind {
